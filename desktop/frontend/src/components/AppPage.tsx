@@ -1,4 +1,4 @@
-import type { LibraryApp } from "../library/types";
+import type { LastExit, LibraryApp } from "../library/types";
 import { formatLastLaunched, formatPlayTime, networkLabels, runtimeLabels, statusLabels } from "../library/view";
 import { AppArt } from "./AppArt";
 import { PlayButton } from "./PlayButton";
@@ -10,10 +10,12 @@ export function AppPage({
   app,
   now,
   onPlay,
+  onOpenLog,
 }: {
   app: LibraryApp;
   now: number;
   onPlay: (app: LibraryApp) => void;
+  onOpenLog: (app: LibraryApp) => void;
 }) {
   return (
     <article className="page">
@@ -33,10 +35,15 @@ export function AppPage({
       </div>
 
       <div className="page__body">
-        <section className="panel">
-          <h2>About</h2>
-          <p>{app.summary || "This app has no summary."}</p>
-        </section>
+        <div className="page__main">
+          {app.status === "crashed" && app.lastExit && (
+            <CrashReport exit={app.lastExit} now={now} onOpenLog={app.logPath ? () => onOpenLog(app) : undefined} />
+          )}
+          <section className="panel">
+            <h2>About</h2>
+            <p>{app.summary || "This app has no summary."}</p>
+          </section>
+        </div>
 
         <aside className="panel">
           <h2>Details</h2>
@@ -55,9 +62,33 @@ export function AppPage({
             <dt>Added</dt>
             <dd>{new Date(app.addedAt).toLocaleDateString()}</dd>
           </dl>
+          {app.logPath && (
+            <button type="button" className="link-button" onClick={() => onOpenLog(app)}>
+              Open latest log
+            </button>
+          )}
         </aside>
       </div>
     </article>
+  );
+}
+
+/** Why the last launch failed: its exit code and the end of its stderr. */
+function CrashReport({ exit, now, onOpenLog }: { exit: LastExit; now: number; onOpenLog?: () => void }) {
+  const code = exit.exitCode === undefined ? "" : ` with exit code ${exit.exitCode}`;
+  return (
+    <section className="panel panel--crash" aria-labelledby="crash-title">
+      <h2 id="crash-title">Last launch crashed</h2>
+      <p>
+        Exited{code} · {formatLastLaunched(exit.endedAt, now)}
+      </p>
+      {exit.stderrTail && <pre className="stderr">{exit.stderrTail}</pre>}
+      {onOpenLog && (
+        <button type="button" className="link-button" onClick={onOpenLog}>
+          Open the full log
+        </button>
+      )}
+    </section>
   );
 }
 

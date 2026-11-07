@@ -69,6 +69,7 @@ export function recentApps(apps: LibraryApp[], limit: number): LibraryApp[] {
 export function pressPlay(app: LibraryApp, now: number): LibraryApp {
   switch (app.status) {
     case "ready":
+    case "crashed":
       return { ...app, status: "running", lastLaunchedAt: now };
     case "running":
       return { ...app, status: "ready", playTimeMs: app.playTimeMs + now - (app.lastLaunchedAt ?? now) };
@@ -76,6 +77,7 @@ export function pressPlay(app: LibraryApp, now: number): LibraryApp {
       return { ...app, status: "installing" };
     case "installing":
     case "starting":
+    case "stopping":
       return app;
   }
 }
@@ -127,6 +129,8 @@ export const statusLabels: Record<AppStatus, string> = {
   installing: "Installing",
   starting: "Starting",
   running: "Running",
+  stopping: "Stopping",
+  crashed: "Crashed",
   "setup-failed": "Setup failed",
 };
 

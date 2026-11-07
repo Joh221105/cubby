@@ -311,10 +311,10 @@ The supervisor's job is that "Stop" always works and "Launch" always ends with t
 
 **Stop and recovery**
 
-- Stop sends a graceful signal to the whole group, waits 5 seconds, then force-kills the group.
+- Stop sends a graceful signal to the whole group, waits 5 seconds, then force-kills the group. On Windows the graceful step closes the app's windows; console programs are terminated at once (D-027).
 - One instance per app by default. Launching a running web app just re-opens its browser tab.
 - On a crash, keep the last 50 lines of stderr for the app page. There is no live log viewer in v1, but the per-launch log file is one click away.
-- Quitting Cubby asks whether to stop running apps. On the next start, Cubby reconciles any PIDs left in the database from a hard quit.
+- Quitting Cubby with apps running asks first, then stops them (D-030). On the next start, Cubby reconciles any PIDs left in the database from a hard quit, matching each PID with its OS start time so a reused PID is never touched (D-029).
 - Every launch writes a session row (start, end, exit code), which feeds Recents and play time.
 
 ## Library and UX
@@ -408,8 +408,8 @@ Done when, on a fresh VM with only Cubby installed, a Streamlit app and a Vite a
 
 - [x] Free-port allocation and env injection
 - [x] HTTP readiness check, then open the default browser
-- [ ] Graceful stop, then kill the whole tree; single-instance rule
-- [ ] Crash detection with stderr tail; session rows; PID reconciliation on startup
+- [x] Graceful stop, then kill the whole tree; single-instance rule
+- [x] Crash detection with stderr tail; session rows; PID reconciliation on startup
 
 Done when an automated test launches each fixture app, stops it, and finds zero orphan processes on both OSes. This is Gate 1.
 

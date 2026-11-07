@@ -34,6 +34,10 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 | D-024 | Setup runs in the background with a log; interrupted setups show as failed; the CLI waits | Proposed | 2026-11-07 |
 | D-025 | Web-server launching and readiness pulled forward from M3 | Proposed | 2026-11-07 |
 | D-026 | One small adapter per runtime kind | Proposed | 2026-11-07 |
+| D-027 | Graceful stop: SIGTERM on macOS, closing windows on Windows, then kill after 5 seconds | Proposed | 2026-11-07 |
+| D-028 | Every launch is a session row that records how it ended; crashes keep the last 50 lines of stderr | Proposed | 2026-11-07 |
+| D-029 | After a hard quit, leftovers are found by PID plus OS start time and stopped | Proposed | 2026-11-07 |
+| D-030 | Quitting with apps running offers Stop and Quit or Cancel, not "keep running" | Proposed | 2026-11-07 |
 
 ## Template
 
@@ -311,3 +315,43 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 - **John's reasons:** Not stated yet.
 - **Drafted by Claude, confirm:** Setup and launch read the same for every kind, and the Python-specific code lives in one place. Toolchains stay outside adapters because `tools` lets any kind use any toolchain.
 - **Revisit if:** A runtime needs hooks at other points, such as cleanup on uninstall in M6.
+
+## D-027: Graceful stop: SIGTERM on macOS, closing windows on Windows, then kill after 5 seconds
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** The spec says Stop sends a graceful signal to the whole group, waits 5 seconds, then force-kills. Windows has no SIGTERM, and Ctrl+Break only reaches console programs that share a console with the sender, which a windowed Cubby doesn't have.
+- **Options considered:** On Windows: Ctrl+Break through an attached console; `WM_CLOSE` to the job's windows; no graceful step.
+- **Decision:** On macOS, Stop sends `SIGTERM` to the process group, waits up to 5 seconds, then sends `SIGKILL`. On Windows, Stop posts `WM_CLOSE` to the visible windows of every process in the Job Object, as clicking the close button would, waits up to 5 seconds, then terminates the job. A job with no windows, such as a web server, is terminated at once rather than after a pointless wait. Either way the app shows Stopping until it exits.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** Apps get a chance to save, the way they would when quit by hand. Attaching consoles from a GUI process is fragile, and console servers on Windows generally don't handle Ctrl+Break specially anyway.
+- **Revisit if:** A Windows console app needs to clean up on exit (e.g. flush a database), which would justify a console-based Ctrl+Break.
+
+## D-028: Every launch is a session row that records how it ended; crashes keep the last 50 lines of stderr
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** The spec wants crash detection with an stderr tail, play time, and recents, all from session rows.
+- **Options considered:** Keep crash details in memory; store them with the session (schema 2).
+- **Decision:** Launch writes a session row (PID, port, log file, OS start time); the end writes `ended_at`, `exit_code`, and `end_reason`: `stopped` (Stop pressed), `exited` (quit on its own with status 0), `crashed` (non-zero exit, or never answered its readiness check), or `lost` (see D-029). A crash also stores the last 50 stderr lines, each cut at 1,000 characters. An app whose last launch crashed shows Crashed until its next launch, with a report on its page and a link to the full log. Play time sums sessions, counting a running one up to now.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** A crash report survives restarting Cubby, which is when people look for it. This is the first real migration, so the "upgrade from every earlier schema" test now does real work.
+- **Revisit if:** Apps write so much to stderr that the 50-line tail misses the cause; the full log is always one click away.
+
+## D-029: After a hard quit, leftovers are found by PID plus OS start time and stopped
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** If Cubby is killed or crashes, its sessions stay open. On macOS the apps' process groups keep running; on Windows the Job Objects close with Cubby and kill them. PIDs get reused, so a stored PID alone can't be trusted.
+- **Options considered:** Mark leftover sessions lost and leave processes alone; kill by stored PID; kill only when PID and start time both match.
+- **Decision:** Each session stores the process's start time as the OS reports it. On startup, Cubby looks at every open session: if a process with that PID has the same start time, Cubby kills its group. If the leader is gone but its process group still exists, the group can only be the app's own leftovers, so Cubby kills it too. If the PID now belongs to another process that leads its own group, Cubby leaves it alone. The session closes as `lost`, with play time up to now if the app was still running and none otherwise.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** Leftover apps hold their ports, so stopping them keeps the next launch working, and checking the start time means an unrelated program is never killed.
+- **Revisit if:** Users want apps to keep running across a Cubby restart, which would mean re-adopting them instead (see D-030).
+
+## D-030: Quitting with apps running offers Stop and Quit or Cancel, not "keep running"
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** The spec says quitting asks whether to stop running apps, which suggests a third choice: quit and leave them running.
+- **Options considered:** Stop and Quit, Keep Running, Cancel; only Stop and Quit or Cancel.
+- **Decision:** With apps running, quitting shows "1 app is running. Quitting Cubby stops it." with Stop and Quit (the default) and Cancel. Shutdown then stops each app gracefully (D-027) and records its session.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** On Windows the Job Objects that make Stop reliable also kill every app when Cubby exits, so "keep running" couldn't be honored there, and apps left running on macOS would be orphans that Cubby stops on its next start anyway (D-029).
+- **Revisit if:** Running apps without Cubby open becomes a goal, which would need jobs that outlive Cubby and re-adopting apps on start.

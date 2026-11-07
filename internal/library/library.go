@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Joh221105/cubby/internal/layout"
 	"github.com/Joh221105/cubby/internal/manifest"
@@ -29,6 +30,9 @@ type Library struct {
 	bg     context.Context
 	cancel context.CancelFunc
 	setups sync.WaitGroup
+	// watchers records each launch's end; Close waits for them so every
+	// session is closed before the store is.
+	watchers sync.WaitGroup
 
 	mu        sync.Mutex
 	running   map[string]*instance // by app ID
@@ -47,7 +51,7 @@ func Open(ctx context.Context, l layout.Layout, onChange func()) (*Library, erro
 		return nil, errors.Join(err, db.Close())
 	}
 	bg, cancel := context.WithCancel(context.Background())
-	return &Library{
+	lib := &Library{
 		layout:    l,
 		store:     db,
 		tools:     toolchain.New(l.Toolchains()),
@@ -56,7 +60,12 @@ func Open(ctx context.Context, l layout.Layout, onChange func()) (*Library, erro
 		cancel:    cancel,
 		running:   make(map[string]*instance),
 		settingUp: make(map[int64]bool),
-	}, nil
+	}
+	if err := lib.reconcile(ctx); err != nil {
+		cancel()
+		return nil, errors.Join(err, db.Close())
+	}
+	return lib, nil
 }
 
 // Close stops every running app and any setup in progress, and closes the
@@ -66,6 +75,7 @@ func (lib *Library) Close() error {
 	lib.mu.Lock()
 	running := make([]*instance, 0, len(lib.running))
 	for _, inst := range lib.running {
+		inst.stopping = true
 		running = append(running, inst)
 	}
 	lib.mu.Unlock()
@@ -75,6 +85,7 @@ func (lib *Library) Close() error {
 		errs = append(errs, inst.Stop())
 	}
 	lib.setups.Wait()
+	lib.watchers.Wait()
 	return errors.Join(append(errs, lib.store.Close())...)
 }
 
@@ -102,9 +113,14 @@ type App struct {
 	Source      Source   `json:"source"`
 	// AddedAt is Unix milliseconds.
 	AddedAt int64 `json:"addedAt"`
-	// LastLaunchedAt and PlayTimeMs come from launch sessions (milestone M3).
+	// LastLaunchedAt is Unix milliseconds; nil if it has never run.
 	LastLaunchedAt *int64 `json:"lastLaunchedAt,omitempty"`
 	PlayTimeMs     int64  `json:"playTimeMs"`
+	// LastExit is how the last launch ended; nil while running or if it has
+	// never run.
+	LastExit *Exit `json:"lastExit,omitempty"`
+	// LogPath is the last launch's log file.
+	LogPath string `json:"logPath,omitempty"`
 }
 
 // Status is what an app's Play button can do.
@@ -115,6 +131,8 @@ const (
 	StatusReady       Status = "ready"
 	StatusStarting    Status = "starting" // launched, waiting for it to answer
 	StatusRunning     Status = "running"
+	StatusStopping    Status = "stopping" // Stop pressed, waiting for it to exit
+	StatusCrashed     Status = "crashed"  // the last launch crashed; Play is allowed
 	StatusInstalling  Status = "installing"
 	StatusSetupFailed Status = "setup-failed"
 )
@@ -131,32 +149,68 @@ func (lib *Library) Apps(ctx context.Context) ([]App, error) {
 	if err != nil {
 		return nil, err
 	}
+	history, err := lib.history(ctx)
+	if err != nil {
+		return nil, err
+	}
 	apps := make([]App, 0, len(stored))
 	for _, a := range stored {
-		apps = append(apps, lib.summarize(a))
+		apps = append(apps, lib.summarize(a, history))
 	}
 	return apps, nil
 }
 
-func (lib *Library) app(ctx context.Context, id string) (App, error) {
+// App returns one app as the library shows it.
+func (lib *Library) App(ctx context.Context, id string) (App, error) {
 	a, err := lib.store.App(ctx, id)
 	if err != nil {
 		return App{}, err
 	}
-	return lib.summarize(a), nil
+	history, err := lib.history(ctx)
+	if err != nil {
+		return App{}, err
+	}
+	return lib.summarize(a, history), nil
 }
 
-// summarize combines an app's database row with its installed manifest.
-func (lib *Library) summarize(a store.App) App {
+// launchHistory is every app's last launch and total play time.
+type launchHistory struct {
+	last      map[string]store.Session
+	playTimes map[string]time.Duration
+}
+
+func (lib *Library) history(ctx context.Context) (launchHistory, error) {
+	last, err := lib.store.LastSessions(ctx)
+	if err != nil {
+		return launchHistory{}, err
+	}
+	playTimes, err := lib.store.PlayTimes(ctx, time.Now())
+	return launchHistory{last: last, playTimes: playTimes}, err
+}
+
+// summarize combines an app's database row, its launch history, and its
+// installed manifest.
+func (lib *Library) summarize(a store.App, h launchHistory) App {
+	last, launched := h.last[a.ID]
 	app := App{
 		ID:          a.ID,
 		Name:        a.Name,
 		Version:     a.Current.Version,
-		Status:      lib.status(a),
+		Status:      lib.status(a, last),
+		PlayTimeMs:  h.playTimes[a.ID].Milliseconds(),
+		LogPath:     last.LogPath,
 		Favorite:    a.Favorite,
 		Collections: []string{},
 		Source:      Source{Kind: string(a.Current.Source), Label: displayPath(a.Current.SourcePath)},
 		AddedAt:     a.AddedAt.UnixMilli(),
+	}
+	if launched {
+		startedAt := last.StartedAt.UnixMilli()
+		app.LastLaunchedAt = &startedAt
+		if !last.EndedAt.IsZero() {
+			app.LastExit = &Exit{Reason: last.EndReason, ExitCode: last.ExitCode,
+				EndedAt: last.EndedAt.UnixMilli(), StderrTail: last.StderrTail}
+		}
 	}
 	if m, _, _ := manifest.Load(lib.versionDir(a.Current)); m != nil {
 		app.Summary = m.App.Summary
@@ -167,18 +221,23 @@ func (lib *Library) summarize(a store.App) App {
 	return app
 }
 
-func (lib *Library) status(a store.App) Status {
+func (lib *Library) status(a store.App, last store.Session) Status {
 	lib.mu.Lock()
 	inst, running := lib.running[a.ID]
 	starting := running && inst.starting
+	stopping := running && inst.stopping
 	lib.mu.Unlock()
 	switch {
+	case stopping:
+		return StatusStopping
 	case starting:
 		return StatusStarting
 	case running:
 		return StatusRunning
 	case a.Current.SetupStatus == store.SetupFailed:
 		return StatusSetupFailed
+	case a.Current.SetupStatus == store.SetupReady && last.EndReason == store.EndCrashed:
+		return StatusCrashed
 	case a.Current.SetupStatus == store.SetupReady:
 		return StatusReady
 	default:

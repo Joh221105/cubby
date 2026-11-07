@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"sync/atomic"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
@@ -20,7 +21,8 @@ const changedEvent = "library:changed"
 // LibraryService gives the UI access to Cubby's library. Its exported methods
 // are callable from TypeScript through generated bindings.
 type LibraryService struct {
-	lib *library.Library
+	lib      *library.Library
+	quitting atomic.Bool // the user confirmed stopping running apps
 }
 
 // Status summarizes the library's storage for the UI.
@@ -127,6 +129,45 @@ func (s *LibraryService) RetrySetup(ctx context.Context, id string) error {
 // Stop stops an app and everything it started.
 func (s *LibraryService) Stop(id string) error {
 	return s.lib.Stop(id)
+}
+
+// OpenLog opens the app's most recent launch log in the default viewer.
+func (s *LibraryService) OpenLog(ctx context.Context, id string) error {
+	app, err := s.lib.App(ctx, id)
+	if err != nil {
+		return err
+	}
+	if app.LogPath == "" {
+		return fmt.Errorf("%s hasn't been launched yet, so it has no log", app.Name)
+	}
+	return application.Get().Browser.OpenFile(app.LogPath)
+}
+
+// confirmQuit runs when the user quits Cubby. With apps running, it asks
+// before stopping them and returns false; if the user agrees, it quits again,
+// and shutdown stops the apps.
+func (s *LibraryService) confirmQuit() bool {
+	running := 0
+	if s.lib != nil {
+		running = s.lib.RunningCount()
+	}
+	if running == 0 || s.quitting.Load() {
+		return true
+	}
+	app := application.Get()
+	message := "1 app is running. Quitting Cubby stops it."
+	if running > 1 {
+		message = fmt.Sprintf("%d apps are running. Quitting Cubby stops them.", running)
+	}
+	dialog := app.Dialog.Question().SetTitle("Quit Cubby?").SetMessage(message)
+	stop := dialog.AddButton("Stop and Quit").OnClick(func() {
+		s.quitting.Store(true)
+		app.Quit()
+	})
+	cancel := dialog.AddButton("Cancel")
+	dialog.SetDefaultButton(stop).SetCancelButton(cancel)
+	dialog.Show()
+	return false
 }
 
 func emitChanged() {

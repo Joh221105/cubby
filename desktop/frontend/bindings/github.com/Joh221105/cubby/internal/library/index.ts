@@ -7,6 +7,7 @@ export {
 
 export type {
     App,
+    Exit,
     ImportResult,
     Source
 } from "./models.js";

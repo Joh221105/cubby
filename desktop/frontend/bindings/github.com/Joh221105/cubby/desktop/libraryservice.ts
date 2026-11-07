@@ -42,6 +42,13 @@ export function Launch(id: string): $CancellablePromise<void> {
 }
 
 /**
+ * OpenLog opens the app's most recent launch log in the default viewer.
+ */
+export function OpenLog(id: string): $CancellablePromise<void> {
+    return $Call.ByID(2555370468, id);
+}
+
+/**
  * RetrySetup runs an app's setup again after it failed.
  */
 export function RetrySetup(id: string): $CancellablePromise<void> {

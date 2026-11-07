@@ -5,6 +5,9 @@ package proc
 import (
 	"errors"
 	"os"
+	"os/exec"
+	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -23,13 +26,23 @@ func (s *sysGroup) attach(*os.Process) error {
 	return nil
 }
 
-// kill sends SIGKILL to every process in the group. After release it does
-// nothing, so a reused process group ID is never signaled.
+// terminate asks every process in the group to quit.
+func (s *sysGroup) terminate(pid int) error {
+	return s.signal(pid, syscall.SIGTERM)
+}
+
+// kill ends every process in the group.
 func (s *sysGroup) kill(pid int) error {
+	return s.signal(pid, syscall.SIGKILL)
+}
+
+// signal signals the whole group. After release it does nothing, so a reused
+// process group ID is never signaled.
+func (s *sysGroup) signal(pid int, sig syscall.Signal) error {
 	if s.released {
 		return nil
 	}
-	err := syscall.Kill(-pid, syscall.SIGKILL)
+	err := syscall.Kill(-pid, sig)
 	if errors.Is(err, syscall.ESRCH) {
 		return nil // the group is already empty
 	}
@@ -38,4 +51,26 @@ func (s *sysGroup) kill(pid int) error {
 
 func (s *sysGroup) release() {
 	s.released = true
+}
+
+// pids lists the processes whose process group is pid.
+func (s *sysGroup) pids(pid int) ([]int, error) {
+	if s.released {
+		return nil, nil
+	}
+	out, err := exec.Command("ps", "-A", "-o", "pid=,pgid=").Output()
+	if err != nil {
+		return nil, err
+	}
+	var pids []int
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || fields[1] != strconv.Itoa(pid) {
+			continue
+		}
+		if p, err := strconv.Atoi(fields[0]); err == nil {
+			pids = append(pids, p)
+		}
+	}
+	return pids, nil
 }

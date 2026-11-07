@@ -6,15 +6,25 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-// NtResumeProcess resumes every thread of a suspended process. It isn't in
-// x/sys/windows, and os.StartProcess doesn't expose the main thread's handle.
-var ntResumeProcess = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProcess")
+var (
+	// NtResumeProcess resumes every thread of a suspended process. It isn't
+	// in x/sys/windows, and os.StartProcess doesn't expose the main thread.
+	ntResumeProcess = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProcess")
+
+	user32          = windows.NewLazySystemDLL("user32.dll")
+	postMessage     = user32.NewProc("PostMessageW")
+	isWindowVisible = user32.NewProc("IsWindowVisible")
+)
+
+const wmClose = 0x0010
 
 // sysGroup is a Job Object. Processes started by a process in a job join the
 // same job, and closing the job's last handle kills them all, so even if
@@ -67,6 +77,25 @@ func (s *sysGroup) attach(p *os.Process) (err error) {
 	return nil
 }
 
+// terminate asks the job's apps to quit by closing their visible windows,
+// as clicking the close button would. Console programs such as web servers
+// have no windows, so there's no polite way to ask them and the caller kills
+// the job straight away.
+func (s *sysGroup) terminate(int) error {
+	pids, err := s.pids(0)
+	if err != nil {
+		return err
+	}
+	windowsToClose := visibleWindowsOf(pids)
+	if len(windowsToClose) == 0 {
+		return errNoGracefulStop
+	}
+	for _, hwnd := range windowsToClose {
+		_, _, _ = postMessage.Call(uintptr(hwnd), wmClose, 0, 0) // a window that's already gone is fine
+	}
+	return nil
+}
+
 // kill terminates every process in the job.
 func (s *sysGroup) kill(int) error {
 	if s.job == 0 {
@@ -80,4 +109,88 @@ func (s *sysGroup) release() {
 		_ = windows.CloseHandle(s.job) // nothing useful to do if closing fails
 		s.job = 0
 	}
+}
+
+// pids lists the processes in the job.
+func (s *sysGroup) pids(int) ([]int, error) {
+	if s.job == 0 {
+		return nil, nil
+	}
+	// JOBOBJECT_BASIC_PROCESS_ID_LIST with room for 1024 processes.
+	var list struct {
+		Assigned uint32
+		Listed   uint32
+		Pids     [1024]uintptr
+	}
+	if err := windows.QueryInformationJobObject(s.job, windows.JobObjectBasicProcessIdList,
+		uintptr(unsafe.Pointer(&list)), uint32(unsafe.Sizeof(list)), nil); err != nil {
+		return nil, err
+	}
+	pids := make([]int, list.Listed)
+	for i := range pids {
+		pids[i] = int(list.Pids[i])
+	}
+	return pids, nil
+}
+
+// visibleWindowsOf finds the visible top-level windows belonging to pids.
+// EnumWindows takes a callback, and Windows allows only so many callbacks per
+// process, so one is shared under a lock.
+func visibleWindowsOf(pids []int) []windows.HWND {
+	enumMu.Lock()
+	defer enumMu.Unlock()
+	enumTargets = make(map[uint32]bool, len(pids))
+	for _, pid := range pids {
+		enumTargets[uint32(pid)] = true
+	}
+	enumFound = nil
+	_ = windows.EnumWindows(enumCallback, nil) // stops early only if the callback says so
+	return enumFound
+}
+
+var (
+	enumMu       sync.Mutex
+	enumTargets  map[uint32]bool
+	enumFound    []windows.HWND
+	enumCallback = syscall.NewCallback(func(hwnd windows.HWND, _ uintptr) uintptr {
+		var pid uint32
+		if _, err := windows.GetWindowThreadProcessId(hwnd, &pid); err == nil && enumTargets[pid] {
+			if visible, _, _ := isWindowVisible.Call(uintptr(hwnd)); visible != 0 {
+				enumFound = append(enumFound, hwnd)
+			}
+		}
+		return 1 // keep enumerating
+	})
+)
+
+// StartTime is when the OS started the process with this PID. Together with
+// the PID it identifies a process even after the PID is reused.
+func StartTime(pid int) (time.Time, error) {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer windows.CloseHandle(h) //nolint:errcheck // query-only handle
+	var created, exited, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(h, &created, &exited, &kernel, &user); err != nil {
+		return time.Time{}, err
+	}
+	return time.Unix(0, created.Nanoseconds()), nil
+}
+
+// KillLeftover ends a program that an earlier Cubby started and then quit
+// without stopping. Closing Cubby closes its Job Objects, which kills their
+// processes, so this rarely finds anything; it checks the start time so a
+// reused PID is never touched. It reports whether it killed anything.
+func KillLeftover(pid int, started time.Time) (bool, error) {
+	leaderStarted, err := StartTime(pid)
+	if err != nil || !leaderStarted.Equal(started) {
+		return false, nil // gone, or the PID now belongs to another process
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, uint32(pid))
+	if err != nil {
+		return false, err
+	}
+	defer windows.CloseHandle(h) //nolint:errcheck // terminate-only handle
+	return true, windows.TerminateProcess(h, 1)
 }

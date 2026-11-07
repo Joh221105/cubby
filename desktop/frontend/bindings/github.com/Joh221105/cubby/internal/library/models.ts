@@ -4,6 +4,9 @@
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as manifest$0 from "../manifest/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as store$0 from "../store/models.js";
 
 /**
  * App is an app as the library shows it.
@@ -26,10 +29,43 @@ export interface App {
     "addedAt": number;
 
     /**
-     * LastLaunchedAt and PlayTimeMs come from launch sessions (milestone M3).
+     * LastLaunchedAt is Unix milliseconds; nil if it has never run.
      */
     "lastLaunchedAt"?: number | null;
     "playTimeMs": number;
+
+    /**
+     * LastExit is how the last launch ended; nil while running or if it has
+     * never run.
+     */
+    "lastExit"?: Exit | null;
+
+    /**
+     * LogPath is the last launch's log file.
+     */
+    "logPath"?: string;
+}
+
+/**
+ * Exit describes how an app's last launch ended.
+ */
+export interface Exit {
+    "reason": store$0.EndReason;
+
+    /**
+     * ExitCode is the process's exit code, if it exited normally.
+     */
+    "exitCode"?: number | null;
+
+    /**
+     * EndedAt is Unix milliseconds.
+     */
+    "endedAt": number;
+
+    /**
+     * StderrTail is the last lines the app wrote to stderr.
+     */
+    "stderrTail": string;
 }
 
 /**
@@ -80,6 +116,16 @@ export enum Status {
      */
     StatusStarting = "starting",
     StatusRunning = "running",
+
+    /**
+     * Stop pressed, waiting for it to exit
+     */
+    StatusStopping = "stopping",
+
+    /**
+     * the last launch crashed; Play is allowed
+     */
+    StatusCrashed = "crashed",
     StatusInstalling = "installing",
     StatusSetupFailed = "setup-failed",
 };

@@ -5,16 +5,30 @@
 package proc
 
 import (
+	"errors"
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 )
+
+// DefaultGrace is how long Stop waits for a program to exit on its own before
+// killing its group.
+const DefaultGrace = 5 * time.Second
+
+// errNoGracefulStop means the platform has no polite way to ask this group to
+// quit, so Stop kills it straight away.
+var errNoGracefulStop = errors.New("no graceful stop available")
 
 // Group is a running program and the processes it started.
 type Group struct {
-	cmd  *exec.Cmd
-	done chan struct{}
-	err  error // the program's exit error, set before done closes
+	cmd     *exec.Cmd
+	started time.Time // the program's start time as the OS records it
+	done    chan struct{}
+	err     error // the program's exit error, set before done closes
+
+	// Grace is how long Stop waits after asking the program to quit.
+	Grace time.Duration
 
 	mu  sync.Mutex // guards sys, which wait and Stop both use
 	sys sysGroup
@@ -29,12 +43,13 @@ func Start(cmd *exec.Cmd) (*Group, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	g := &Group{cmd: cmd, done: make(chan struct{})}
+	g := &Group{cmd: cmd, done: make(chan struct{}), Grace: DefaultGrace}
 	if err := g.sys.attach(cmd.Process); err != nil {
 		_ = cmd.Process.Kill() // already failing; Wait reaps it either way
 		_ = cmd.Wait()         // the attach error is the one to report
 		return nil, err
 	}
+	g.started, _ = StartTime(cmd.Process.Pid) // zero if unknown; only used to recognize leftovers
 	go g.wait()
 	return g, nil
 }
@@ -42,6 +57,19 @@ func Start(cmd *exec.Cmd) (*Group, error) {
 // Pid is the program's process ID.
 func (g *Group) Pid() int {
 	return g.cmd.Process.Pid
+}
+
+// StartedAt is when the OS started the program, as StartTime reports it.
+// It is zero if the OS couldn't say.
+func (g *Group) StartedAt() time.Time {
+	return g.started
+}
+
+// Pids lists the processes currently in the group.
+func (g *Group) Pids() ([]int, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.sys.pids(g.Pid())
 }
 
 // Done is closed once the program and its group have exited.
@@ -56,10 +84,28 @@ func (g *Group) Err() error {
 	return g.err
 }
 
-// Stop kills every process in the group and waits for the program to exit.
+// Stop asks the program to quit (SIGTERM on macOS; closing its windows on
+// Windows), waits up to Grace for it to exit, and then kills every process in
+// the group.
 func (g *Group) Stop() error {
 	g.mu.Lock()
-	err := g.sys.kill(g.Pid())
+	err := g.sys.terminate(g.Pid())
+	g.mu.Unlock()
+
+	if err == nil {
+		timer := time.NewTimer(g.Grace)
+		defer timer.Stop()
+		select {
+		case <-g.done:
+			return nil
+		case <-timer.C:
+		}
+	} else if !errors.Is(err, errNoGracefulStop) {
+		return err
+	}
+
+	g.mu.Lock()
+	err = g.sys.kill(g.Pid())
 	g.mu.Unlock()
 	if err != nil {
 		return err

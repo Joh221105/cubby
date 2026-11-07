@@ -29,6 +29,7 @@ export function PlayButton({
 function actionFor(app: LibraryApp): { label: string; kind: string; disabled: boolean } {
   switch (app.status) {
     case "ready":
+    case "crashed":
       return { label: "Play", kind: "play", disabled: false };
     case "running":
       return { label: "Stop", kind: "stop", disabled: false };
@@ -36,6 +37,8 @@ function actionFor(app: LibraryApp): { label: string; kind: string; disabled: bo
       return { label: "Installing…", kind: "busy", disabled: true };
     case "starting":
       return { label: "Starting…", kind: "busy", disabled: true };
+    case "stopping":
+      return { label: "Stopping…", kind: "busy", disabled: true };
     case "setup-failed":
       return { label: "Retry setup", kind: "retry", disabled: false };
   }

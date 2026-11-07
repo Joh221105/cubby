@@ -3,9 +3,11 @@ package library
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Joh221105/cubby/internal/layout"
+	"github.com/Joh221105/cubby/internal/proc"
 	"github.com/Joh221105/cubby/internal/store"
 )
 
@@ -26,6 +29,21 @@ func TestMain(m *testing.M) {
 	switch os.Getenv(helperEnv) {
 	case "":
 		os.Exit(m.Run())
+	case "crash": // complains on stderr, then fails
+		for i := 1; i <= 60; i++ {
+			fmt.Fprintf(os.Stderr, "line %d\n", i)
+		}
+		fmt.Fprint(os.Stderr, "Error: out of cheese")
+		os.Exit(2)
+	case "quit": // exits cleanly at once
+		os.Exit(0)
+	case "tree": // starts a child of its own, then keeps running
+		child := exec.Command(os.Args[0])
+		child.Env = append(os.Environ(), helperEnv+"=native")
+		if err := child.Start(); err != nil {
+			os.Exit(1)
+		}
+		time.Sleep(time.Hour)
 	case "server": // answers every request with $GREETING
 		err := http.ListenAndServe("127.0.0.1:"+os.Getenv("CUBBY_PORT"), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, os.Getenv("GREETING"))
@@ -324,7 +342,7 @@ func assertStatus(t *testing.T, lib *Library, id string, want Status) {
 
 func statusOf(t *testing.T, lib *Library, id string) Status {
 	t.Helper()
-	app, err := lib.app(context.Background(), id)
+	app, err := lib.App(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +494,8 @@ func TestLaunchGivesUpOnAServerThatNeverAnswers(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "didn't answer") || !strings.Contains(err.Error(), "$CUBBY_PORT") {
 		t.Fatalf("Launch() error = %v, want a readiness timeout that suggests the fix", err)
 	}
-	eventually(t, func() bool { return statusOf(t, lib, "dev.john.game") == StatusReady }, "the app to be stopped")
+	// It never got going, so it counts as a crash, with its log to look at.
+	eventually(t, func() bool { return statusOf(t, lib, "dev.john.game") == StatusCrashed }, "the app to be stopped")
 }
 
 // Real toolchains, for CI and manual checks: CUBBY_NETWORK_TESTS=1.
@@ -534,5 +553,132 @@ func waitForSetup(t *testing.T, lib *Library, id string) {
 			t.Fatalf("setup of %s didn't finish", id)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestLaunchesAreRecorded(t *testing.T) {
+	ctx := context.Background()
+	lib, _ := openLibrary(t)
+	src := newAppFolder(t, map[string]string{"cubby.toml": textbookManifest, "site/index.html": "hi"})
+	if _, err := lib.Import(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	if app, _ := lib.App(ctx, "dev.john.textbook"); app.LastLaunchedAt != nil || app.LastExit != nil {
+		t.Errorf("never-launched app = %+v, want no launch history", app)
+	}
+
+	if _, err := lib.Launch(ctx, "dev.john.textbook"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if err := lib.Stop("dev.john.textbook"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { app, _ := lib.App(ctx, "dev.john.textbook"); return app.LastExit != nil }, "the launch to be recorded")
+	app, err := lib.App(ctx, "dev.john.textbook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if app.LastLaunchedAt == nil || app.LastExit.Reason != store.EndStopped || app.PlayTimeMs <= 0 || app.Status != StatusReady {
+		t.Errorf("app after a launch = %+v, last exit %+v; want a stopped launch with play time", app, *app.LastExit)
+	}
+}
+
+func TestCrashesKeepTheEndOfStderr(t *testing.T) {
+	ctx := context.Background()
+	lib, _ := openLibrary(t)
+	if _, err := lib.Import(ctx, helperApp(t, "crash", "", "")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.Launch(ctx, "dev.john.game"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { return statusOf(t, lib, "dev.john.game") == StatusCrashed }, "the crash to be recorded")
+
+	app, err := lib.App(ctx, "dev.john.game")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit := app.LastExit
+	if exit == nil || exit.Reason != store.EndCrashed || exit.ExitCode == nil || *exit.ExitCode != 2 {
+		t.Fatalf("last exit = %+v, want a crash with exit code 2", exit)
+	}
+	lines := strings.Split(exit.StderrTail, "\n")
+	if len(lines) != stderrTailLines || lines[len(lines)-1] != "Error: out of cheese" || lines[0] != "line 12" {
+		t.Errorf("stderr tail = %d lines from %q to %q, want the last %d", len(lines), lines[0], lines[len(lines)-1], stderrTailLines)
+	}
+	if app.LogPath == "" {
+		t.Error("LogPath is empty")
+	}
+
+	// A crashed app can be launched again.
+	if _, err := lib.Launch(ctx, "dev.john.game"); err != nil {
+		t.Errorf("Launch() after a crash = %v", err)
+	}
+}
+
+func TestQuittingNormallyIsNotACrash(t *testing.T) {
+	ctx := context.Background()
+	lib, _ := openLibrary(t)
+	if _, err := lib.Import(ctx, helperApp(t, "quit", "", "")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.Launch(ctx, "dev.john.game"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { app, _ := lib.App(ctx, "dev.john.game"); return app.LastExit != nil }, "the exit to be recorded")
+	if app, _ := lib.App(ctx, "dev.john.game"); app.LastExit.Reason != store.EndExited || app.Status != StatusReady {
+		t.Errorf("app = %+v, last exit %+v; want a normal exit", app, *app.LastExit)
+	}
+}
+
+// After a hard quit, the next start ends the apps Cubby left running and
+// closes their sessions as lost.
+func TestOpenCleansUpAfterAHardQuit(t *testing.T) {
+	ctx := context.Background()
+	l := layout.Layout{Root: t.TempDir()}
+
+	// What a crashed Cubby leaves behind: a running app and an open session.
+	db, err := store.Open(ctx, l.Database())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, _, err := db.RecordImport(ctx, "Game", store.Version{AppID: "dev.john.game", Version: "1.0.0", ContentHash: "abcdefg",
+		Source: store.SourceFolder, SourcePath: "/src", ImportedAt: time.Now(), SetupStatus: store.SetupReady})
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leftover := exec.Command(self)
+	leftover.Env = append(os.Environ(), helperEnv+"=native", "CUBBY_DATA_DIR="+t.TempDir())
+	group, err := proc.Start(leftover)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = group.Stop() }) // in case the test fails before Open kills it
+	if _, err := db.StartSession(ctx, store.Session{AppID: v.AppID, VersionID: v.ID, PID: group.Pid(),
+		StartedAt: time.Now(), ProcessStartedAt: group.StartedAt()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	lib, err := Open(ctx, l, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lib.Close() })
+	select {
+	case <-group.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the leftover app is still running")
+	}
+	last, err := lib.store.LastSessions(ctx)
+	if err != nil || last[v.AppID].EndReason != store.EndLost {
+		t.Errorf("leftover session = %+v, %v; want it closed as lost", last[v.AppID], err)
 	}
 }

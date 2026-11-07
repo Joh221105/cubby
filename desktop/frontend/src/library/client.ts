@@ -2,7 +2,7 @@ import { Events } from "@wailsio/runtime";
 import { LibraryService } from "../../bindings/github.com/Joh221105/cubby/desktop";
 import type * as goLibrary from "../../bindings/github.com/Joh221105/cubby/internal/library/models";
 import type * as goManifest from "../../bindings/github.com/Joh221105/cubby/internal/manifest/models";
-import type { AddAppOutcome, AppStatus, Diagnostic, Library, LibraryApp, Network, RuntimeKind, SourceKind } from "./types";
+import type { AddAppOutcome, AppStatus, Diagnostic, LastExit, Library, LibraryApp, Network, RuntimeKind, SourceKind } from "./types";
 
 /** Everything the UI can ask of the library. */
 export interface LibraryClient {
@@ -13,6 +13,8 @@ export interface LibraryClient {
   stop(id: string): Promise<void>;
   /** Runs an app's setup again after it failed. */
   retrySetup(id: string): Promise<void>;
+  /** Opens the app's latest launch log in the default viewer. */
+  openLog(id: string): Promise<void>;
   /** Calls listener whenever the library changes; returns an unsubscribe function. */
   subscribe(listener: () => void): () => void;
 }
@@ -64,6 +66,7 @@ const desktopClient: LibraryClient = {
   launch: (id) => LibraryService.Launch(id),
   stop: (id) => LibraryService.Stop(id),
   retrySetup: (id) => LibraryService.RetrySetup(id),
+  openLog: (id) => LibraryService.OpenLog(id),
   subscribe: (listener) => Events.On("library:changed", () => listener()),
 };
 
@@ -79,6 +82,15 @@ function appFromGo(app: goLibrary.App): LibraryApp {
     source: { kind: app.source.kind as SourceKind, label: app.source.label },
     collections: app.collections ?? [],
     lastLaunchedAt: app.lastLaunchedAt ?? undefined,
+    lastExit: app.lastExit
+      ? {
+          reason: app.lastExit.reason as string as LastExit["reason"],
+          exitCode: app.lastExit.exitCode ?? undefined,
+          endedAt: app.lastExit.endedAt,
+          stderrTail: app.lastExit.stderrTail,
+        }
+      : undefined,
+    logPath: app.logPath || undefined,
   };
 }
 

@@ -46,6 +46,14 @@ export default function App() {
     }
   };
 
+  const openLog = async (app: LibraryApp) => {
+    try {
+      await client?.openLog(app.id);
+    } catch (err) {
+      setNotice({ kind: "error", title: `Couldn't open ${app.name}'s log`, message: errorMessage(err) });
+    }
+  };
+
   const addApp = async () => {
     if (!client) {
       return;
@@ -89,7 +97,7 @@ export default function App() {
         {notice && <NoticeBanner notice={notice} onDismiss={() => setNotice(null)} />}
         {state.kind === "ready" &&
           (selected ? (
-            <AppPage key={selected.id} app={selected} now={now} onPlay={play} />
+            <AppPage key={selected.id} app={selected} now={now} onPlay={play} onOpenLog={openLog} />
           ) : (
             <Home apps={apps} onOpen={(app) => setSelectedId(app.id)} onPlay={play} onAddApp={addApp} />
           ))}

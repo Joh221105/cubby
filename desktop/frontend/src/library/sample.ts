@@ -35,6 +35,7 @@ export function sampleClient(now: number): LibraryClient {
     launch: press,
     stop: press,
     retrySetup: press,
+    openLog: async () => undefined,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -146,9 +147,25 @@ export function sampleLibrary(now: number): Library {
         id: "dev.john.recipes",
         name: "Recipe Box",
         summary: "Family recipes, scaled to any serving size",
-        runtime: "static",
+        runtime: "node",
+        status: "crashed",
         lastLaunchedAt: now - 45 * DAY,
         playTimeMs: 3 * HOUR,
+        logPath: "~/Library/Application Support/Cubby/logs/dev.john.recipes/launch.log",
+        lastExit: {
+          reason: "crashed",
+          exitCode: 1,
+          endedAt: now - 45 * DAY + 2 * HOUR,
+          stderrTail: [
+            "node:internal/modules/cjs/loader:1228",
+            "  throw err;",
+            "  ^",
+            "",
+            "Error: Cannot find module 'express'",
+            "Require stack:",
+            "- /Users/john/Library/Application Support/Cubby/apps/dev.john.recipes/1.0.0+3f2a9c1/server.js",
+          ].join("\n"),
+        },
       }),
     ],
   };

@@ -79,6 +79,10 @@ describe("pressPlay", () => {
     expect(pressPlay(started, 61_000)).toMatchObject({ status: "ready", playTimeMs: 50 + 60_000 });
   });
 
+  it("launches a crashed app again", () => {
+    expect(pressPlay(app({ id: "c", name: "C", status: "crashed" }), 5)).toMatchObject({ status: "running", lastLaunchedAt: 5 });
+  });
+
   it("retries a failed setup and ignores presses while installing", () => {
     const failed = app({ id: "f", name: "F", status: "setup-failed" });
     expect(pressPlay(failed, 1)).toMatchObject({ status: "installing" });

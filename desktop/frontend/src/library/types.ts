@@ -3,7 +3,17 @@
 
 export type RuntimeKind = "native" | "static" | "python" | "node";
 
-export type AppStatus = "ready" | "installing" | "starting" | "running" | "setup-failed";
+export type AppStatus = "ready" | "installing" | "starting" | "running" | "stopping" | "crashed" | "setup-failed";
+
+/** How an app's last launch ended. */
+export interface LastExit {
+  reason: "exited" | "stopped" | "crashed" | "lost";
+  exitCode?: number;
+  /** Unix milliseconds. */
+  endedAt: number;
+  /** The last lines the app wrote to stderr, kept for crashes. */
+  stderrTail: string;
+}
 
 /** "" means the manifest didn't declare network use. */
 export type Network = "" | "none" | "optional" | "required";
@@ -25,6 +35,9 @@ export interface LibraryApp {
   addedAt: number;
   lastLaunchedAt?: number;
   playTimeMs: number;
+  lastExit?: LastExit;
+  /** The last launch's log file. */
+  logPath?: string;
   /** Optional cover art, such as the manifest's first screenshot. */
   artUrl?: string;
 }

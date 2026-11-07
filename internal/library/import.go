@@ -65,7 +65,7 @@ func (lib *Library) Import(ctx context.Context, path string) (ImportResult, erro
 		lib.startSetup(v)
 	}
 
-	app, err := lib.app(ctx, m.App.ID)
+	app, err := lib.App(ctx, m.App.ID)
 	if err != nil {
 		return result, err
 	}

@@ -16,12 +16,14 @@ import (
 var assets embed.FS
 
 func main() {
+	library := &LibraryService{}
 	app := application.New(application.Options{
 		Name:        "Cubby",
 		Description: "A launcher for your own local-first apps",
 		Services: []application.Service{
-			application.NewService(&LibraryService{}),
+			application.NewService(library),
 		},
+		ShouldQuit: library.confirmQuit,
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},

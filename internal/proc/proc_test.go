@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -29,6 +30,8 @@ func TestMain(m *testing.M) {
 		time.Sleep(time.Hour)
 	case "fail":
 		os.Exit(3)
+	default:
+		runPlatformHelper(os.Getenv(helperEnv))
 	}
 }
 
@@ -104,10 +107,21 @@ func startTree(t *testing.T, role string) (*Group, int) {
 func assertGone(t *testing.T, pid int, what string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for alive(pid) {
+	for Alive(pid) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%s (PID %d) is still running", what, pid)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestPidsListsTheWholeTree(t *testing.T) {
+	g, childPid := startTree(t, "parent")
+	pids, err := g.Pids()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(pids, g.Pid()) || !slices.Contains(pids, childPid) {
+		t.Errorf("Pids() = %v, want the program (%d) and its child (%d)", pids, g.Pid(), childPid)
 	}
 }

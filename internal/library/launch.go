@@ -34,6 +34,7 @@ type Launched struct {
 type runner interface {
 	Stop() error
 	Done() <-chan struct{}
+	Err() error
 }
 
 // instance is one launch of an app.
@@ -43,10 +44,36 @@ type instance struct {
 	logPath string
 	cleanup func() // runs after the app exits, e.g. closing its log file
 
+	// For the session row.
+	sessionID      int64
+	pid            int
+	port           int
+	processStarted time.Time
+	stderr         *tailLines
+
 	// Web servers start out starting, until they answer at readyURL.
-	starting     bool // guarded by Library.mu
 	readyURL     string
 	readyTimeout time.Duration
+
+	// Guarded by Library.mu.
+	starting bool // launched, not yet answering
+	stopping bool // Stop was pressed
+	failed   bool // never got ready
+}
+
+// endReason classifies how the launch ended, given its exit error. The
+// caller holds Library.mu.
+func (i *instance) endReason(exitErr error) store.EndReason {
+	switch {
+	case i.failed:
+		return store.EndCrashed
+	case i.stopping:
+		return store.EndStopped
+	case exitErr != nil:
+		return store.EndCrashed
+	default:
+		return store.EndExited
+	}
 }
 
 // Launch starts the app's current version and, for a web server, waits until
@@ -63,6 +90,9 @@ func (lib *Library) Launch(ctx context.Context, id string) (Launched, error) {
 	}
 
 	if err := waitReady(ctx, inst); err != nil {
+		lib.mu.Lock()
+		inst.failed = true
+		lib.mu.Unlock()
 		return Launched{}, errors.Join(fmt.Errorf("launching %s: %w", id, err), inst.Stop())
 	}
 	lib.mu.Lock()
@@ -110,7 +140,15 @@ func (lib *Library) start(ctx context.Context, id string) (*instance, Launched, 
 	if err != nil {
 		return nil, Launched{}, fmt.Errorf("launching %s: %w", m.App.Name, err)
 	}
+	inst.sessionID, err = lib.store.StartSession(ctx, store.Session{
+		AppID: id, VersionID: a.Current.ID, PID: inst.pid, Port: inst.port, StartedAt: time.Now(),
+		ProcessStartedAt: inst.processStarted, LogPath: inst.logPath,
+	})
+	if err != nil {
+		return nil, Launched{}, errors.Join(err, inst.Stop())
+	}
 	lib.running[id] = inst
+	lib.watchers.Add(1)
 	go lib.watch(id, inst)
 	return inst, Launched{URL: inst.url}, nil
 }
@@ -122,7 +160,7 @@ func (lib *Library) startTarget(ctx context.Context, dir string, m *manifest.Man
 		if err != nil {
 			return nil, err
 		}
-		return &instance{runner: srv, url: srv.URL(), cleanup: func() {}}, nil
+		return &instance{runner: srv, url: srv.URL(), cleanup: func() {}, stderr: newTailLines(stderrTailLines)}, nil
 	case manifest.LaunchWindow, manifest.LaunchWebServer:
 		return lib.startProcess(ctx, dir, m, target)
 	}
@@ -156,16 +194,25 @@ func (lib *Library) startProcess(ctx context.Context, dir string, m *manifest.Ma
 	if err != nil {
 		return nil, err
 	}
+	stderr := newTailLines(stderrTailLines)
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdout = log
-	cmd.Stderr = log
+	cmd.Stderr = io.MultiWriter(log, stderr)
 	group, err := proc.Start(cmd)
 	if err != nil {
 		return nil, errors.Join(err, log.Close())
 	}
 
-	inst := &instance{runner: group, logPath: log.Name(), cleanup: func() { _ = log.Close() }} // the app has exited; nothing else writes to it
+	inst := &instance{
+		runner:         group,
+		logPath:        log.Name(),
+		cleanup:        func() { _ = log.Close() }, // the app has exited; nothing else writes to it
+		pid:            group.Pid(),
+		port:           port,
+		processStarted: group.StartedAt(),
+		stderr:         stderr,
+	}
 	if target.Type == manifest.LaunchWebServer {
 		// localhost rather than 127.0.0.1: some servers only listen on ::1.
 		inst.url = fmt.Sprintf("http://localhost:%d/", port)
@@ -207,14 +254,26 @@ func waitReady(ctx context.Context, inst *instance) error {
 
 // watch waits for an app to exit, however it exits, and updates the library.
 func (lib *Library) watch(id string, inst *instance) {
+	defer lib.watchers.Done()
 	<-inst.Done()
 	inst.cleanup()
+	exitErr := inst.Err()
 	lib.mu.Lock()
+	reason := inst.endReason(exitErr)
 	if lib.running[id] == inst {
 		delete(lib.running, id)
 	}
 	lib.mu.Unlock()
+	lib.recordEnd(inst, reason, exitErr)
 	lib.notify()
+}
+
+// RunningCount is how many apps are running, including any starting or
+// stopping.
+func (lib *Library) RunningCount() int {
+	lib.mu.Lock()
+	defer lib.mu.Unlock()
+	return len(lib.running)
 }
 
 // Stop stops a running app and everything it started. Stopping an app that
@@ -222,10 +281,14 @@ func (lib *Library) watch(id string, inst *instance) {
 func (lib *Library) Stop(id string) error {
 	lib.mu.Lock()
 	inst, ok := lib.running[id]
+	if ok {
+		inst.stopping = true
+	}
 	lib.mu.Unlock()
 	if !ok {
 		return nil
 	}
+	lib.notify() // shows Stopping while the app gets its grace period
 	return inst.Stop()
 }
 
