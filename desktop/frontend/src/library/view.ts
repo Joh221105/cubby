@@ -63,8 +63,8 @@ export function recentApps(apps: LibraryApp[], limit: number): LibraryApp[] {
 }
 
 /**
- * The app after its Play or Stop button is pressed at time now. Until the
- * process supervisor exists (milestones M1 and M3), this is all Play does.
+ * The app after its Play or Stop button is pressed at time now, as the
+ * browser preview's sample library simulates it.
  */
 export function pressPlay(app: LibraryApp, now: number): LibraryApp {
   switch (app.status) {

@@ -1,0 +1,87 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestRecordImport(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	at := time.UnixMilli(1_700_000_000_000)
+	v1 := Version{AppID: "dev.john.serve", Version: "0.4.0", ContentHash: "aaa", Source: SourceFolder,
+		SourcePath: "/src/serve", ImportedAt: at, SetupStatus: SetupReady}
+
+	first, created, err := s.RecordImport(ctx, "Serve", v1)
+	if err != nil || !created || first.ID == 0 {
+		t.Fatalf("first import = %+v, %v, %v; want a new version", first, created, err)
+	}
+
+	// The same content again reuses the version.
+	again, created, err := s.RecordImport(ctx, "Serve", v1)
+	if err != nil || created || again.ID != first.ID {
+		t.Fatalf("re-import = %+v, %v, %v; want version %d reused", again, created, err, first.ID)
+	}
+
+	// Changed content is a new version, even with the same version number.
+	v2 := v1
+	v2.ContentHash = "bbb"
+	second, created, err := s.RecordImport(ctx, "Serve Deluxe", v2)
+	if err != nil || !created || second.ID == first.ID {
+		t.Fatalf("changed import = %+v, %v, %v; want another new version", second, created, err)
+	}
+
+	app, err := s.App(ctx, "dev.john.serve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if app.Name != "Serve Deluxe" || app.Current.ID != second.ID || app.Current.ContentHash != "bbb" || !app.AddedAt.Equal(at) {
+		t.Errorf("App() = %+v, want the renamed app on its newest version", app)
+	}
+	if app.Current.SourcePath != "/src/serve" || app.Current.SetupStatus != SetupReady {
+		t.Errorf("current version = %+v, want its source path and setup status kept", app.Current)
+	}
+}
+
+func TestAppsListsAppsByName(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	for _, name := range []string{"serve", "Atlas", "notes"} {
+		v := Version{AppID: "dev.john." + name, Version: "1.0.0", ContentHash: "h", Source: SourceFolder,
+			SourcePath: "/src", ImportedAt: time.Now(), SetupStatus: SetupReady}
+		if _, _, err := s.RecordImport(ctx, name, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apps, err := s.Apps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, a := range apps {
+		names = append(names, a.Name)
+	}
+	if want := []string{"Atlas", "notes", "serve"}; !slices.Equal(names, want) {
+		t.Errorf("Apps() names = %v, want %v", names, want)
+	}
+}
+
+func TestAppNotFound(t *testing.T) {
+	if _, err := openStore(t).App(context.Background(), "dev.john.missing"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("App() error = %v, want ErrNotFound", err)
+	}
+}
+
+func openStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(context.Background(), filepath.Join(t.TempDir(), "cubby.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeOrFail(t, s.db) })
+	return s
+}

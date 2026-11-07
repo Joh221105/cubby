@@ -7,5 +7,6 @@ export {
 };
 
 export type {
+    AddAppResult,
     Status
 } from "./models.js";

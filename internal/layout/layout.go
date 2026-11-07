@@ -1,4 +1,10 @@
-// Package layout knows where Cubby keeps its files on disk.
+// Package layout knows where Cubby keeps its files on disk:
+//
+//	Cubby/
+//	  cubby.db                 library database
+//	  apps/<app id>/<version>/ immutable installed versions
+//	  data/<app id>/           each app's CUBBY_DATA_DIR, kept across updates
+//	  logs/<app id>/           one log file per launch
 package layout
 
 import (
@@ -11,19 +17,21 @@ import (
 // HomeEnv overrides the data folder, for tests and portable installs.
 const HomeEnv = "CUBBY_HOME"
 
-// DatabaseFile is the library database's name inside the data folder.
-const DatabaseFile = "cubby.db"
+// Layout is Cubby's data folder.
+type Layout struct {
+	Root string
+}
 
-// Root returns Cubby's per-user data folder:
+// Default returns the per-user data folder:
 //
 //	macOS:   ~/Library/Application Support/Cubby
 //	Windows: %LOCALAPPDATA%\Cubby
 //
 // Windows uses Local rather than Roaming AppData because toolchains and app
 // environments are large and machine-specific.
-func Root() (string, error) {
+func Default() (Layout, error) {
 	if dir := os.Getenv(HomeEnv); dir != "" {
-		return dir, nil
+		return Layout{Root: dir}, nil
 	}
 	var base string
 	var err error
@@ -33,12 +41,32 @@ func Root() (string, error) {
 		base, err = os.UserConfigDir() // ~/Library/Application Support on macOS
 	}
 	if err != nil {
-		return "", fmt.Errorf("finding the Cubby data folder: %w", err)
+		return Layout{}, fmt.Errorf("finding the Cubby data folder: %w", err)
 	}
-	return filepath.Join(base, "Cubby"), nil
+	return Layout{Root: filepath.Join(base, "Cubby")}, nil
 }
 
-// DatabasePath returns the path of the library database under root.
-func DatabasePath(root string) string {
-	return filepath.Join(root, DatabaseFile)
+// Database is the library database file.
+func (l Layout) Database() string {
+	return filepath.Join(l.Root, "cubby.db")
+}
+
+// App holds every installed version of one app.
+func (l Layout) App(appID string) string {
+	return filepath.Join(l.Root, "apps", appID)
+}
+
+// Version is one installed version's folder, named like "0.4.0+a1b2c3d".
+func (l Layout) Version(appID, folder string) string {
+	return filepath.Join(l.App(appID), folder)
+}
+
+// Data is the app's CUBBY_DATA_DIR, which survives updates.
+func (l Layout) Data(appID string) string {
+	return filepath.Join(l.Root, "data", appID)
+}
+
+// Logs holds the app's per-launch log files.
+func (l Layout) Logs(appID string) string {
+	return filepath.Join(l.Root, "logs", appID)
 }

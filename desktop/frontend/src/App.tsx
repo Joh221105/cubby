@@ -1,25 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppPage } from "./components/AppPage";
 import { Home } from "./components/Home";
+import { NoticeBanner, type Notice } from "./components/NoticeBanner";
 import { Sidebar } from "./components/Sidebar";
-import { loadLibrary } from "./library/load";
-import type { Library, LibraryApp } from "./library/types";
-import { pressPlay, sidebarGroups } from "./library/view";
+import type { LibraryApp } from "./library/types";
+import { errorMessage, useLibrary, type LoadState } from "./library/useLibrary";
+import { sidebarGroups } from "./library/view";
 import { useNow } from "./useNow";
-
-type LoadState =
-  | { kind: "loading" }
-  | { kind: "ready"; library: Library }
-  | { kind: "failed"; message: string };
 
 /**
  * The library window, laid out like a game launcher: apps grouped in a
  * sidebar on the left, and the library home or one app's page on the right.
  */
 export default function App() {
-  const [state, setState] = useState<LoadState>({ kind: "loading" });
+  const { client, state } = useLibrary();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
   const now = useNow();
   const main = useRef<HTMLElement>(null);
 
@@ -28,31 +25,46 @@ export default function App() {
     main.current?.scrollTo({ top: 0 });
   }, [selectedId]);
 
-  useEffect(() => {
-    let active = true;
-    loadLibrary()
-      .then((library) => active && setState({ kind: "ready", library }))
-      .catch((err: unknown) => active && setState({ kind: "failed", message: String(err) }));
-    return () => {
-      active = false;
-    };
-  }, []);
-
   const apps = useMemo(() => (state.kind === "ready" ? state.library.apps : []), [state]);
   const groups = useMemo(() => sidebarGroups(apps, query), [apps, query]);
   const selected = apps.find((app) => app.id === selectedId);
 
-  const play = (target: LibraryApp) =>
-    setState((current) => {
-      if (current.kind !== "ready") {
-        return current;
-      }
-      const now = Date.now();
-      const updated = current.library.apps.map((app) => (app.id === target.id ? pressPlay(app, now) : app));
-      return { kind: "ready", library: { ...current.library, apps: updated } };
-    });
+  const play = async (app: LibraryApp) => {
+    if (!client) {
+      return;
+    }
+    const stopping = app.status === "running";
+    try {
+      await (stopping ? client.stop(app.id) : client.launch(app.id));
+    } catch (err) {
+      setNotice({ kind: "error", title: `Couldn't ${stopping ? "stop" : "launch"} ${app.name}`, message: errorMessage(err) });
+    }
+  };
 
-  const open = (app: LibraryApp) => setSelectedId(app.id);
+  const addApp = async () => {
+    if (!client) {
+      return;
+    }
+    try {
+      const outcome = await client.addApp();
+      switch (outcome.kind) {
+        case "canceled":
+          return;
+        case "failed":
+          setNotice({ kind: "error", title: "Couldn't add the app", message: outcome.message, diagnostics: outcome.diagnostics });
+          return;
+        case "added":
+          setSelectedId(outcome.app.id);
+          setNotice(
+            outcome.unchanged
+              ? { kind: "info", message: `${outcome.app.name} ${outcome.app.version} is already in your library.` }
+              : null,
+          );
+      }
+    } catch (err) {
+      setNotice({ kind: "error", title: "Couldn't add the app", message: errorMessage(err) });
+    }
+  };
 
   return (
     <div className="app">
@@ -64,15 +76,17 @@ export default function App() {
         onQueryChange={setQuery}
         onSelect={setSelectedId}
         onHome={() => setSelectedId(null)}
+        onAddApp={addApp}
       />
 
       <main className="main" ref={main}>
         <div className="main__drag" aria-hidden="true" />
+        {notice && <NoticeBanner notice={notice} onDismiss={() => setNotice(null)} />}
         {state.kind === "ready" &&
           (selected ? (
             <AppPage key={selected.id} app={selected} now={now} onPlay={play} />
           ) : (
-            <Home apps={apps} onOpen={open} onPlay={play} />
+            <Home apps={apps} onOpen={(app) => setSelectedId(app.id)} onPlay={play} onAddApp={addApp} />
           ))}
       </main>
 
@@ -97,9 +111,13 @@ function StatusLine({ state }: { state: LoadState }) {
           <span title={library.location}>
             {library.sample ? "Sample library (browser preview)" : `Library at ${library.location}`}
           </span>
-          <span>{running > 0 ? `${running} running` : `${library.apps.length} apps`}</span>
+          <span>{running > 0 ? `${running} running` : plural(library.apps.length, "app")}</span>
         </>
       );
     }
   }
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }

@@ -22,6 +22,14 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 | D-012 | A sample library is shown only when the UI runs in a plain browser during development | Proposed | 2026-11-07 |
 | D-013 | Frontend tooling: TypeScript 6.0, ESLint, Vitest, and committed Wails bindings | Proposed | 2026-11-07 |
 | D-014 | Packaging: NSIS-only Windows installer, macOS 13 minimum | Proposed | 2026-11-07 |
+| D-015 | Cubby fills in `$CUBBY_*` variables in commands itself, then runs them with the system shell | Accepted | 2026-11-07 |
+| D-016 | Imports copy into a staging folder while hashing, then move into place | Proposed | 2026-11-07 |
+| D-017 | Process trees: process groups on macOS, Job Objects started suspended on Windows | Proposed | 2026-11-07 |
+| D-018 | Static sites are served by a web server inside Cubby | Proposed | 2026-11-07 |
+| D-019 | Until M2, imports are limited to apps Cubby can launch | Proposed | 2026-11-07 |
+| D-020 | `cubby init` writes a commented `cubby.toml`, filled in from the project | Accepted | 2026-11-07 |
+| D-021 | `[launch.env]` maps Cubby's variables to an app's own names | Accepted | 2026-11-07 |
+| D-022 | An app can ask for extra toolchains next to its main runtime | Accepted | 2026-11-07 |
 
 ## Template
 
@@ -179,3 +187,83 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 - **John's reasons:** Not stated yet.
 - **Drafted by Claude, confirm:** NSIS installers are what friends at Gate 2 will run. MSIX mainly matters for the Microsoft Store, which isn't planned. macOS 13 matches what the Go toolchain actually supports.
 - **Revisit if:** A Microsoft Store listing becomes a goal, or a Gate 2 friend is on macOS 12.
+
+## D-015: Cubby fills in `$CUBBY_*` variables in commands itself, then runs them with the system shell
+
+- **Status:** Accepted · 2026-11-07
+- **Context:** Manifests are shared between macOS and Windows, but shells disagree on variables: `$CUBBY_PORT` works in `sh`, while `cmd.exe` expects `%CUBBY_PORT%`. Setup commands also chain steps with `&&`.
+- **Options considered:** Pass commands to each OS's shell unchanged; have Cubby replace `$CUBBY_*` itself, then use the shell; split commands into arguments and skip the shell entirely.
+- **Decision:** Before running `[setup].run` or `[launch].run`, Cubby replaces `$CUBBY_PORT`, `${CUBBY_PORT}`, and the other `CUBBY_*` variables with their values. It then runs the command with `/bin/sh -c` on macOS and `cmd.exe /d /s /c` on Windows. The variables are also set in the environment, so apps that read them directly work too.
+- **John's reasons:** Approved the recommendation so one manifest works on both platforms.
+- **Drafted by Claude, confirm:** Only Cubby's own variables are replaced, so everything else in a command behaves as its shell normally would. Keeping the shell means `&&` and `npm run` work on both platforms, which skipping the shell would break.
+- **Revisit if:** Real manifests need shell features that differ between `sh` and `cmd.exe` beyond `&&`, such as pipes or quoting.
+
+## D-016: Imports copy into a staging folder while hashing, then move into place
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** The spec names installed versions by version number plus content hash, and requires that re-importing unchanged code is a no-op.
+- **Options considered:** Hash the source first, then copy (reads every file twice, and the files can change in between); copy and hash in one pass into a staging folder.
+- **Decision:** One pass. Files are copied into a hidden staging folder under `apps/<id>/` while a SHA-256 is computed over each file's path, contents, and executable bit (and each symlink's target), but not timestamps. The staging folder is then renamed to `<version>+<first 7 hash chars>`, or discarded if that version already exists. `.git`, `.cubby`, OS clutter, `node_modules`, `.venv`, and `__pycache__` are always excluded. An exclude pattern without a slash matches a name at any depth; one with a slash matches a path from the root. Symlinks must stay inside the app folder.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** The hash always describes exactly the files that were installed, and a half-finished copy can never look installed, because the rename is the last step. The cost is that a no-op re-import still copies the files once before discarding them.
+- **Revisit if:** Importing large apps that haven't changed is noticeably slow, in which case a quick hash-only pass can short-circuit the copy.
+
+## D-017: Process trees: process groups on macOS, Job Objects started suspended on Windows
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** Stop must end an app and everything it started. The spec calls Windows process handling the biggest technical risk.
+- **Options considered:** Kill the PID only; walk the process tree and kill each child; OS grouping (process groups on macOS, Job Objects on Windows).
+- **Decision:** On macOS the app becomes the leader of a new process group and Stop sends `SIGKILL` to the group. On Windows the app starts suspended, is put in a Job Object with kill-on-close, and only then resumes (through `NtResumeProcess`), so it can't start a child before it's in the job. When the app exits on its own, anything left in its group is killed too. In M1, Stop kills at once; the graceful signal and 5-second wait arrive in M3.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** Walking the tree races with processes being started. Job Objects also mean that if Cubby crashes, Windows kills its apps when the job handle closes. Tests use the test binary as a parent that starts a child, and check that both are gone on both OSes in CI.
+- **Revisit if:** An app needs to deliberately leave its group (for example a daemon it means to keep running), or graceful shutdown in M3 needs `CREATE_NEW_PROCESS_GROUP` on Windows.
+
+## D-018: Static sites are served by a web server inside Cubby
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** `static-site` apps have no runtime, but they still need to be served over HTTP to open in a browser like other web apps.
+- **Options considered:** Open `index.html` as a `file://` URL; start a separate server process; serve from inside Cubby.
+- **Decision:** Cubby serves the app's `root` from a Go HTTP server on `127.0.0.1` and a free port, with caching disabled so an updated app never shows stale pages. Stop shuts that server down.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** `file://` pages can't use `fetch` or ES modules reliably. A server inside Cubby needs no runtime and starts instantly, and Stop and status work the same as for any other app.
+- **Revisit if:** Static apps need features like SPA fallback routing or custom headers.
+
+## D-019: Until M2, imports are limited to apps Cubby can launch
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** M1 can launch static sites and native window apps. Python and Node apps need managed runtimes (M2), and web servers and CLI apps need supervision (M3).
+- **Options considered:** Import every valid app and fail at Play; refuse at import with a clear reason.
+- **Decision:** `Import` refuses apps it can't launch yet, saying which runtime or launch type is missing. Each milestone that adds a runtime or launch type removes its line from that check.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** The library never shows an app whose Play button can only fail.
+- **Revisit if:** It becomes useful to keep not-yet-runnable apps in the library, such as when importing all of John's apps at once in M4.
+
+## D-020: `cubby init` writes a commented `cubby.toml`, filled in from the project
+
+- **Status:** Accepted · 2026-11-07
+- **Context:** Every app needs a `cubby.toml`, and writing one from scratch means learning the schema first. The spec left open whether Cubby should draft manifests by inspecting a folder.
+- **Options considered:** A `cubby init` command; a static template file to copy; both.
+- **Decision:** `cubby init [path]` writes a commented `cubby.toml` into the app folder, with values it can detect (name, runtime, versions, likely commands) filled in and the rest marked for the author to finish. It never overwrites an existing manifest, and the result is checked with `cubby validate`.
+- **John's reasons:** Suggested a template file that each app fills out, then chose `cubby init` as the way to create it.
+- **Drafted by Claude, confirm:** Detection makes the common case a quick edit rather than a blank page, and the comments double as the schema's documentation.
+- **Revisit if:** Detection guesses wrong often enough on real apps that a plain template would be less confusing.
+
+## D-021: `[launch.env]` maps Cubby's variables to an app's own names
+
+- **Status:** Accepted · 2026-11-07
+- **Context:** Apps already have their own settings. backprop reads `PORT` and `BACKPROP_DATA_DIR`, and BigO reads `COURSE_DB`. Setting them with `PORT=$CUBBY_PORT cmd` only works in `sh`, not `cmd.exe`.
+- **Options considered:** An `env` table in the manifest; changing each app to read `CUBBY_*` directly.
+- **Decision:** Add an optional `env` table to `[launch]` (and to `[launch.macos]`/`[launch.windows]`), whose values may use `$CUBBY_*` variables, e.g. `env = { PORT = "$CUBBY_PORT", BACKPROP_DATA_DIR = "$CUBBY_DATA_DIR" }`. Cubby fills in the values (as in D-015) and sets them for both setup and launch.
+- **John's reasons:** Chose the recommendation, which works on both platforms without changing the apps.
+- **Drafted by Claude, confirm:** Apps stay independent of Cubby, and the mapping is visible on the review screen. It's an addition to schema 1 made before any manifests were shared, so it doesn't need a schema bump.
+- **Revisit if:** Apps need values Cubby doesn't provide, such as secrets, which should never live in a manifest.
+
+## D-022: An app can ask for extra toolchains next to its main runtime
+
+- **Status:** Accepted · 2026-11-07
+- **Context:** BigO's backend is Python 3.11+, but building its frontend needs Node 20+. Schema 1 allowed one runtime per app.
+- **Options considered:** Extra toolchains in `[runtime]`; one runtime only, with apps committing their built output.
+- **Decision:** `[runtime]` gets an optional `tools` table naming extra toolchains by version, e.g. `kind = "python"`, `version = "3.12"`, `tools = { node = "20" }`. Cubby provisions them like main runtimes and puts them on `PATH` for setup and launch. `kind` still decides how the app's own environment is built.
+- **John's reasons:** Chose the recommendation.
+- **Drafted by Claude, confirm:** Mixed stacks (a Python API with a Vite frontend) are common in exactly the kind of app Cubby is for, and committing build output to repos is easy to forget.
+- **Revisit if:** An app needs two full environments (a venv and an npm project both used at runtime), which `tools` doesn't model.

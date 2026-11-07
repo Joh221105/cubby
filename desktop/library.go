@@ -3,18 +3,24 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/Joh221105/cubby/internal/layout"
-	"github.com/Joh221105/cubby/internal/store"
+	"github.com/Joh221105/cubby/internal/library"
+	"github.com/Joh221105/cubby/internal/manifest"
 )
+
+// changedEvent tells the UI to reload the library: an app was added, or one
+// started or stopped (including on its own).
+const changedEvent = "library:changed"
 
 // LibraryService gives the UI access to Cubby's library. Its exported methods
 // are callable from TypeScript through generated bindings.
 type LibraryService struct {
-	root  string
-	store *store.Store
+	lib *library.Library
 }
 
 // Status summarizes the library's storage for the UI.
@@ -23,37 +29,103 @@ type Status struct {
 	SchemaVersion int    `json:"schemaVersion"`
 }
 
-// ServiceStartup opens the library database, migrating it if needed, before
-// the window loads. An error here stops the app from starting.
-func (s *LibraryService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
-	root, err := layout.Root()
-	if err != nil {
-		return err
-	}
-	db, err := store.Open(ctx, layout.DatabasePath(root))
-	if err != nil {
-		return err
-	}
-	s.root, s.store = root, db
-	return nil
+// AddAppResult reports what adding an app did. Import failures are reported
+// here rather than as errors so the UI can show the manifest's diagnostics.
+type AddAppResult struct {
+	// Canceled is true when the user closed the folder picker.
+	Canceled bool                 `json:"canceled"`
+	Import   library.ImportResult `json:"import"`
+	// Error explains why the app wasn't added; empty on success.
+	Error string `json:"error"`
 }
 
-// ServiceShutdown closes the library database.
+// ServiceStartup opens the library, migrating its database if needed, before
+// the window loads. An error here stops the app from starting.
+func (s *LibraryService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+	l, err := layout.Default()
+	if err != nil {
+		return err
+	}
+	s.lib, err = library.Open(ctx, l, emitChanged)
+	return err
+}
+
+// ServiceShutdown stops every running app and closes the library.
 func (s *LibraryService) ServiceShutdown() error {
-	if s.store == nil {
+	if s.lib == nil {
 		return nil
 	}
-	return s.store.Close()
+	return s.lib.Close()
 }
 
 // Status returns where the library lives and its database schema version.
 func (s *LibraryService) Status(ctx context.Context) (Status, error) {
-	if s.store == nil {
+	if s.lib == nil {
 		return Status{}, errors.New("the library isn't open")
 	}
-	version, err := s.store.SchemaVersion(ctx)
+	version, err := s.lib.SchemaVersion(ctx)
 	if err != nil {
 		return Status{}, err
 	}
-	return Status{DataDir: s.root, SchemaVersion: version}, nil
+	return Status{DataDir: s.lib.Location(), SchemaVersion: version}, nil
+}
+
+// Apps lists every app in the library.
+func (s *LibraryService) Apps(ctx context.Context) ([]library.App, error) {
+	return s.lib.Apps(ctx)
+}
+
+// AddApp asks the user for an app folder and imports it.
+func (s *LibraryService) AddApp(ctx context.Context) (AddAppResult, error) {
+	path, err := application.Get().Dialog.OpenFile().
+		SetTitle("Add an app").
+		SetMessage("Choose a folder with a cubby.toml at its root.").
+		SetButtonText("Add").
+		CanChooseDirectories(true).
+		CanChooseFiles(false).
+		PromptForSingleSelection()
+	if err != nil {
+		return AddAppResult{}, err
+	}
+	if path == "" {
+		return AddAppResult{Canceled: true}, nil
+	}
+	return s.importFolder(ctx, path), nil
+}
+
+func (s *LibraryService) importFolder(ctx context.Context, path string) AddAppResult {
+	result, err := s.lib.Import(ctx, path)
+	out := AddAppResult{Import: result}
+	switch {
+	case err == nil:
+	case errors.Is(err, fs.ErrNotExist):
+		out.Error = fmt.Sprintf("There's no %s in %s.", manifest.FileName, path)
+	default:
+		out.Error = err.Error()
+	}
+	return out
+}
+
+// Launch starts an app. Web apps open in the default browser, including
+// when the app was already running.
+func (s *LibraryService) Launch(ctx context.Context, id string) error {
+	launched, err := s.lib.Launch(ctx, id)
+	if err != nil || launched.URL == "" {
+		return err
+	}
+	if app := application.Get(); app != nil {
+		return app.Browser.OpenURL(launched.URL)
+	}
+	return nil
+}
+
+// Stop stops an app and everything it started.
+func (s *LibraryService) Stop(id string) error {
+	return s.lib.Stop(id)
+}
+
+func emitChanged() {
+	if app := application.Get(); app != nil {
+		app.Event.Emit(changedEvent)
+	}
 }

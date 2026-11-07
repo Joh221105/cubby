@@ -1,6 +1,45 @@
 // A made-up library for designing the UI in a browser (`npm run dev`).
 // It is only loaded in development, never in the desktop app.
+import type { LibraryClient } from "./client";
 import type { Library, LibraryApp } from "./types";
+import { pressPlay } from "./view";
+
+/**
+ * A client backed by the sample library. Play and Stop are simulated, and
+ * Add app always fails with sample errors, so the error panel can be designed.
+ */
+export function sampleClient(now: number): LibraryClient {
+  let library = sampleLibrary(now);
+  const listeners = new Set<() => void>();
+  const press = async (id: string) => {
+    library = { ...library, apps: library.apps.map((app) => (app.id === id ? pressPlay(app, Date.now()) : app)) };
+    listeners.forEach((listener) => listener());
+  };
+
+  return {
+    load: async () => library,
+    addApp: async () => ({
+      kind: "failed",
+      message: "the app's cubby.toml has errors",
+      diagnostics: [
+        {
+          line: 4,
+          column: 1,
+          severity: "error",
+          message: '`app.id` must be a reverse-DNS id, got "Serve"',
+          fix: 'use lowercase dot-separated names that stay the same forever, e.g. "dev.yourname.appname"',
+        },
+        { line: 12, column: 1, severity: "error", message: "unknown key `launch.cmd`", fix: "did you mean `run`?" },
+      ],
+    }),
+    launch: press,
+    stop: press,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;

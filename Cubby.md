@@ -358,17 +358,17 @@ Each phase ends at a gate that must pass on both macOS and Windows before the ne
 - [x] Go module: core packages, `cubby` CLI, Wails app
 - [x] Manifest schema v1, parser, and `cubby validate` with line-numbered errors
 - [x] SQLite schema and migration runner
-- [ ] CI on macOS and Windows runners: build, lint, test
+- [x] CI on macOS and Windows runners: build, lint, test
 
 Done when CI is green on both OSes and every invalid fixture manifest is rejected at the right line.
 
 ### M1 First launches
 
-- [ ] Import: copy with `[package].exclude`, content hash, version folder
-- [ ] Static runtime: built-in file server on `CUBBY_PORT`
-- [ ] Native runtime: per-OS launch targets, `.app` bundle executable lookup
-- [ ] Spawn in process groups (macOS) and Job Objects (Windows); Stop button
-- [ ] Bare-bones grid UI with Play and Stop
+- [x] Import: copy with `[package].exclude`, content hash, version folder
+- [x] Static runtime: built-in file server on `CUBBY_PORT`
+- [x] Native runtime: per-OS launch targets, `.app` bundle executable lookup
+- [x] Spawn in process groups (macOS) and Job Objects (Windows); Stop button
+- [x] Bare-bones grid UI with Play and Stop
 
 Done when a static site and a native game import, launch, and stop from the UI on both OSes.
 

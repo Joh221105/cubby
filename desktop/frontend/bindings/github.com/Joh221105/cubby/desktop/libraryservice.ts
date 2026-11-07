@@ -13,11 +13,44 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as library$0 from "../internal/library/models.js";
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as $models from "./models.js";
+
+/**
+ * AddApp asks the user for an app folder and imports it.
+ */
+export function AddApp(): $CancellablePromise<$models.AddAppResult> {
+    return $Call.ByID(4167080964);
+}
+
+/**
+ * Apps lists every app in the library.
+ */
+export function Apps(): $CancellablePromise<library$0.App[] | null> {
+    return $Call.ByID(1793417026);
+}
+
+/**
+ * Launch starts an app. Web apps open in the default browser, including
+ * when the app was already running.
+ */
+export function Launch(id: string): $CancellablePromise<void> {
+    return $Call.ByID(596541193, id);
+}
 
 /**
  * Status returns where the library lives and its database schema version.
  */
 export function Status(): $CancellablePromise<$models.Status> {
     return $Call.ByID(1272630736);
+}
+
+/**
+ * Stop stops an app and everything it started.
+ */
+export function Stop(id: string): $CancellablePromise<void> {
+    return $Call.ByID(713996486, id);
 }

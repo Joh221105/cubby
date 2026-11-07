@@ -1,5 +1,5 @@
-// The UI's view of the library. The Go side will produce these once apps can
-// be imported (milestone M1); until then the desktop library is always empty.
+// The UI's view of the library. The desktop app gets these from Go (see
+// client.ts); the browser preview gets them from sample.ts.
 
 export type RuntimeKind = "native" | "static" | "python" | "node";
 
@@ -37,3 +37,17 @@ export interface Library {
   /** True when showing the browser-only sample library. */
   sample: boolean;
 }
+
+/** One problem in an app's cubby.toml. */
+export interface Diagnostic {
+  line: number;
+  column: number;
+  severity: "error" | "warning";
+  message: string;
+  fix?: string;
+}
+
+export type AddAppOutcome =
+  | { kind: "canceled" }
+  | { kind: "added"; app: LibraryApp; unchanged: boolean; warnings: Diagnostic[] }
+  | { kind: "failed"; message: string; diagnostics: Diagnostic[] };

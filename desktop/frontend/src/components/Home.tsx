@@ -8,15 +8,17 @@ export function Home({
   apps,
   onOpen,
   onPlay,
+  onAddApp,
 }: {
   apps: LibraryApp[];
   onOpen: (app: LibraryApp) => void;
   onPlay: (app: LibraryApp) => void;
+  onAddApp: () => void;
 }) {
   const [order, setOrder] = useState<SortOrder>("name");
 
   if (apps.length === 0) {
-    return <EmptyLibrary />;
+    return <EmptyLibrary onAddApp={onAddApp} />;
   }
 
   const recent = recentApps(apps, 6);
@@ -59,16 +61,19 @@ export function Home({
   );
 }
 
-function EmptyLibrary() {
+function EmptyLibrary({ onAddApp }: { onAddApp: () => void }) {
   return (
     <section className="empty" aria-labelledby="empty-title">
       <h2 id="empty-title">Your library is empty</h2>
       <p>
-        Apps you add will show up here. Any folder with a <code>cubby.toml</code> at its root can be
-        added.
+        Add any folder with a <code>cubby.toml</code> at its root. Cubby copies it into your library, so
+        the original can keep changing.
       </p>
+      <button type="button" className="play play--play play--large" onClick={onAddApp}>
+        Add app
+      </button>
       <p className="empty__hint">
-        Check a manifest from a terminal with <code>cubby validate path/to/app</code>.
+        Or from a terminal: <code>cubby import path/to/app</code>
       </p>
     </section>
   );

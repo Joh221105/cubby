@@ -54,10 +54,8 @@ files the manifest references exist, and exits with status 1 on any error.`,
 }
 
 func writeText(w io.Writer, m *manifest.Manifest, diags manifest.Diagnostics) error {
-	for _, d := range diags {
-		if _, err := fmt.Fprintf(w, "%s\n\n", d); err != nil {
-			return err
-		}
+	if err := writeDiagnostics(w, diags); err != nil {
+		return err
 	}
 	errs, warnings := diags.Count(manifest.SeverityError), diags.Count(manifest.SeverityWarning)
 	var err error
@@ -94,6 +92,16 @@ func writeJSON(w io.Writer, m *manifest.Manifest, diags manifest.Diagnostics) er
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(result)
+}
+
+// writeDiagnostics prints each diagnostic followed by a blank line.
+func writeDiagnostics(w io.Writer, diags manifest.Diagnostics) error {
+	for _, d := range diags {
+		if _, err := fmt.Fprintf(w, "%s\n\n", d); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func plural(n int, noun string) string {

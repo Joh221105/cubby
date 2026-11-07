@@ -11,6 +11,7 @@ export function Sidebar({
   onQueryChange,
   onSelect,
   onHome,
+  onAddApp,
 }: {
   groups: SidebarGroup[];
   total: number;
@@ -19,6 +20,7 @@ export function Sidebar({
   onQueryChange: (query: string) => void;
   onSelect: (id: string) => void;
   onHome: () => void;
+  onAddApp: () => void;
 }) {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const search = useFocusShortcut("k");
@@ -91,6 +93,12 @@ export function Sidebar({
             </section>
           );
         })}
+      </div>
+
+      <div className="sidebar__footer">
+        <button type="button" className="sidebar__add" onClick={onAddApp}>
+          <span aria-hidden="true">+</span> Add app
+        </button>
       </div>
     </nav>
   );

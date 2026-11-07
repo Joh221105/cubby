@@ -2,19 +2,24 @@
 
 A desktop launcher for macOS and Windows that turns scattered personal projects into one game-library-style app library. Each app describes itself in a small `cubby.toml`; Cubby validates it, will provision its runtime (Python, Node, or none), and launches, tracks, and stops it with one click. Apps can be shared privately, through a private GitHub repo or a single `.cubby` file, without hosting anything.
 
-**Status:** milestone M0 (Foundations). The manifest format, its validator, the library database, and the desktop shell are in place. Importing and launching apps arrive in M1. See [`Cubby.md`](Cubby.md) for the full spec and roadmap, and [`DECISIONS.md`](DECISIONS.md) for why things are built the way they are.
+**Status:** milestone M1 (First launches). Static sites and native apps can be imported, launched, and stopped from the desktop app; managed Python and Node runtimes arrive in M2. See [`Cubby.md`](Cubby.md) for the full spec and roadmap, and [`DECISIONS.md`](DECISIONS.md) for why things are built the way they are.
 
 ## Layout
 
 ```text
 cmd/cubby/         the `cubby` CLI
 internal/
+  library/         the core: import, list, launch, stop
   manifest/        cubby.toml schema v1: parser and validator
+  snapshot/        copies an app into the library and hashes it
+  proc/            process groups (macOS) and Job Objects (Windows)
+  staticserve/     the built-in server for static-site apps
   store/           SQLite library database and migrations
   layout/          where Cubby keeps its files on each OS
   cli/             CLI commands
 desktop/           the desktop app (Wails v3 + React + TypeScript)
   frontend/        the UI
+examples/          sample apps to import
 ```
 
 The CLI and the desktop app are thin front ends over the same Go packages. The UI never runs commands or touches files; it only calls Go services.
@@ -48,6 +53,13 @@ textbook/cubby.toml:4:1: error: `app.id` must be a reverse-DNS id, got "Textbook
 Invalid: 1 error, 0 warnings
 ```
 
+## Try it
+
+```sh
+go run ./cmd/cubby import examples/textbook   # copies it into your library
+cd desktop && wails3 dev                       # then press Play
+```
+
 ## Development
 
 Requires Go 1.27+, Node 24+, and the Wails CLI (`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0`).
@@ -71,5 +83,7 @@ npm test && npm run lint && npm run typecheck
 ```
 
 `CUBBY_HOME` points Cubby at a different data folder, which is handy for testing without touching your real library.
+
+To click through the real app, with its Go side, in a browser (useful for automated UI checks), build it in Wails server mode: `go build -tags server,production -o /tmp/cubby-server ./desktop` after `npm run build`, then open http://localhost:8080. Native dialogs, like Add app's folder picker, need the desktop build.
 
 CI runs all of the above on macOS and Windows.
