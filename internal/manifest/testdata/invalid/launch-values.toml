@@ -1,0 +1,17 @@
+schema = 1
+
+[app]
+id = "dev.john.values"
+name = "Values"
+version = "1.0.0"
+
+[runtime]
+kind = "python"
+version = "3.12"
+
+[launch]
+type = "webserver"   # want error: `launch.type` must be one of
+run = "   "          # want error: `launch.run` must not be empty
+ready = { http = "health", timeout_secs = 0, interval = 1 }  # want error: must be a URL path starting with / # want error: must be between 1 and 600 # want error: unknown key `launch.ready.interval`
+open = "tab"         # want error: `launch.open` must be one of
+port = 80            # want error: must be between 1024 and 65535

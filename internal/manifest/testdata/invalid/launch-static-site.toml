@@ -1,0 +1,14 @@
+schema = 1
+
+[app]
+id = "dev.john.site"
+name = "Site"
+version = "1.0.0"
+
+[runtime]
+kind = "static"
+
+[launch]          # want error: static-site apps need `root`
+type = "static-site"
+run = "serve ."   # want error: so `run` isn't used
+port = 8080       # want error: so `port` isn't used

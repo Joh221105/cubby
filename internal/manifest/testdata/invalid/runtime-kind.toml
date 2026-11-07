@@ -1,0 +1,13 @@
+schema = 1
+
+[app]
+id = "dev.john.kind"
+name = "Kind"
+version = "1.0.0"
+
+[runtime]
+kind = "nodejs"  # want error: `runtime.kind` must be one of
+
+[launch]
+type = "cli"
+run = "node index.js"

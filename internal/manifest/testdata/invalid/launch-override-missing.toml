@@ -1,0 +1,17 @@
+schema = 1
+
+[app]
+id = "dev.john.override"
+name = "Override"
+version = "1.0.0"
+
+[runtime]
+kind = "native"
+
+[launch.macos]
+type = "window"
+run = 'Override\Override.app'  # want error: must use forward slashes
+cmd = "x"                      # want error: unknown key `launch.macos.cmd`
+
+[launch.windows] # want error: missing `launch.type` on Windows
+run = "Override.exe"

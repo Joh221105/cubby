@@ -1,0 +1,6 @@
+schema = 2  # want error: needs a newer version of Cubby
+
+# Keys from a future schema aren't reported as unknown.
+[app]
+id = "dev.john.future"
+future_key = true

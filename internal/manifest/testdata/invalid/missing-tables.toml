@@ -1,0 +1,7 @@
+# want error@file: missing `schema`
+# want error@file: missing the [runtime] table
+# want error@file: missing the [launch] table
+
+[app]  # want error: missing `app.version`
+id = "dev.john.missing"
+name = "Missing"

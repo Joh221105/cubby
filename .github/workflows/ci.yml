@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go · ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+      - name: Test
+        # The race detector needs cgo, which the Windows runner doesn't set up.
+        run: go test ${{ runner.os == 'macOS' && '-race' || '' }} ./cmd/... ./internal/... ./desktop
+      - name: Build CLI
+        run: go build ./cmd/cubby
+
+  desktop:
+    name: Desktop app · ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop/frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - name: Build app
+        working-directory: desktop
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          wails3 build
+      - name: Check generated bindings are committed
+        shell: bash
+        run: git diff --exit-code -- bindings

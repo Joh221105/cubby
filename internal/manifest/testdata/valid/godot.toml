@@ -1,0 +1,18 @@
+# A Godot export with a different binary per OS.
+schema = 1
+
+[app]
+id = "dev.john.serve-native"
+name = "Serve"
+version = "0.4.0"
+
+[runtime]
+kind = "native"
+
+[launch.macos]
+type = "window"
+run = "Serve.app"
+
+[launch.windows]
+type = "window"
+run = "Serve.exe"

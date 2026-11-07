@@ -1,0 +1,16 @@
+schema = 1
+
+[app]
+id = "dev.john.py"
+name = "Py"
+version = "1.0.0"
+
+[runtime]  # want error: python apps need `runtime.version`
+kind = "python"
+
+[setup]
+requirements = "requirements.lock"  # want error: must be a requirements .txt file or pyproject.toml
+
+[launch]
+type = "cli"
+run = "python main.py"

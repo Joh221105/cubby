@@ -1,0 +1,19 @@
+# A Streamlit dashboard; `ready` and `open` fall back to their defaults.
+schema = 1
+
+[app]
+id = "dev.john.dashboard"
+name = "Dashboard"
+version = "1.2.0-beta.1"
+network = "optional"
+
+[runtime]
+kind = "python"
+version = "3.12"
+
+[setup]
+requirements = "requirements.txt"   # or pyproject.toml
+
+[launch]
+type = "web-server"
+run = "streamlit run app.py --server.port $CUBBY_PORT --server.headless true"

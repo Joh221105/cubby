@@ -1,0 +1,17 @@
+schema = 1
+
+[app]
+id = "dev.john.platforms"
+name = "Platforms"
+version = "1.0.0"
+
+[runtime]
+kind = "native"
+
+[launch.macos]  # want warning: no launch target for Windows
+type = "window"
+run = "Platforms.app"
+
+[launch.linux]  # want error: Linux isn't supported yet
+type = "window"
+run = "platforms"

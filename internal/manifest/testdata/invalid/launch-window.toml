@@ -1,0 +1,20 @@
+schema = 1
+
+[app]
+id = "dev.john.window"
+name = "Window"
+version = "1.0.0"
+
+[runtime]
+kind = "node"
+version = "22"
+
+[setup]
+run = "npm ci"
+
+[launch]                  # want error: window apps need `run`
+type = "window"
+root = "dist"             # want error: `root` only applies to static-site apps
+ready = { http = "/" }    # want error: window apps don't use `ready`
+open = "browser"          # want error: window apps don't use `open`
+port = 5000               # want error: window apps don't use `port`

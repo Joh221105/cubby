@@ -1,0 +1,17 @@
+schema = 1
+
+[app]
+id = "dev.john.package"
+name = "Package"
+version = "1.0.0"
+
+[runtime]
+kind = "static"
+
+[launch]
+type = "static-site"
+root = "."
+
+[package]
+exclude = ["node_modules", "[", "/abs"]  # want error: invalid pattern "[" # want error: must be relative to the app folder
+include = ["src"]                         # want error: unknown key `package.include`

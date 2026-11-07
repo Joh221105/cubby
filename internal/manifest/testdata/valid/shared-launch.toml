@@ -1,0 +1,22 @@
+# A Python CLI whose shared [launch] is overridden field by field on Windows.
+schema = 1
+
+[app]
+id = "dev.john.notes"
+name = "Notes"
+version = "2.0.0"
+
+[runtime]
+kind = "python"
+version = "3.13"
+
+[setup]
+requirements = "pyproject.toml"
+run = "python -m notes.migrate"
+
+[launch]
+type = "cli"
+run = "python -m notes"
+
+[launch.windows]
+run = "python -m notes --no-color"

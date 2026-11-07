@@ -1,0 +1,14 @@
+schema = 1
+
+[app]
+id = "dev.john.node"
+name = "Node"
+version = "1.0.0"
+
+[runtime]
+kind = "node"     # want warning: usually need a setup step
+version = "v20"   # want error: isn't a valid node version
+
+[launch]
+type = "window"
+run = "npx electron ."

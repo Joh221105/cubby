@@ -1,0 +1,40 @@
+import type { LibraryApp } from "../library/types";
+
+/** The main action for an app, which depends on its status. */
+export function PlayButton({
+  app,
+  size,
+  onPlay,
+}: {
+  app: LibraryApp;
+  size: "small" | "large";
+  onPlay: (app: LibraryApp) => void;
+}) {
+  const { label, kind, disabled } = actionFor(app);
+  return (
+    <button
+      type="button"
+      className={`play play--${kind} play--${size}`}
+      disabled={disabled}
+      onClick={(event) => {
+        event.stopPropagation(); // don't also open the app page from a card
+        onPlay(app);
+      }}
+    >
+      {label}
+    </button>
+  );
+}
+
+function actionFor(app: LibraryApp): { label: string; kind: string; disabled: boolean } {
+  switch (app.status) {
+    case "ready":
+      return { label: "Play", kind: "play", disabled: false };
+    case "running":
+      return { label: "Stop", kind: "stop", disabled: false };
+    case "installing":
+      return { label: "Installing…", kind: "busy", disabled: true };
+    case "setup-failed":
+      return { label: "Retry setup", kind: "retry", disabled: false };
+  }
+}

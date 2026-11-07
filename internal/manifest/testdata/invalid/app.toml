@@ -1,0 +1,20 @@
+schema = 1
+
+[app]
+id = "Serve"                    # want error: must be a reverse-DNS id
+name = "  "                     # want error: `app.name` must not be empty
+version = "v1.0.0"              # want error: must be a semver version
+icon = "C:/icons/app.png"       # want error: must be relative to the app folder
+screenshots = ["../shot.png"]   # want error: must stay inside the app folder
+readme = 'docs\README.md'       # want error: must use forward slashes
+repo = "github.com/john/serve"  # want error: must be an https URL
+tags = ["games", "games", ""]   # want warning: lists "games" twice # want error: empty tags
+network = "offline"             # want error: `app.network` must be one of
+nme = "typo"                    # want error: unknown key `app.nme`
+
+[runtime]
+kind = "static"
+
+[launch]
+type = "static-site"
+root = "site"

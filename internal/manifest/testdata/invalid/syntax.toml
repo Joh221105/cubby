@@ -1,0 +1,6 @@
+schema = 1
+
+[app]
+id = "dev.john.broken"
+name = "Broken  # want error: invalid TOML
+version = "1.0.0"

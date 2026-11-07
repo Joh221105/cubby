@@ -1,0 +1,13 @@
+schema = "1"  # want error: `schema` must be an integer, got a string
+
+[app]
+id = "dev.john.typed"
+name = "Typed"
+version = "1.0.0"
+
+[runtime]
+kind = "static"
+
+[launch]
+type = "static-site"
+root = "."

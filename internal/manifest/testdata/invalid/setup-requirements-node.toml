@@ -1,0 +1,18 @@
+schema = 1
+
+[app]
+id = "dev.john.req"
+name = "Req"
+version = "1.0.0"
+
+[runtime]
+kind = "node"
+version = "22"
+
+[setup]
+run = ""                            # want error: `setup.run` must not be empty
+requirements = "requirements.txt"   # want error: only for python apps
+
+[launch]
+type = "cli"
+run = "node index.js"

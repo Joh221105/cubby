@@ -1,0 +1,32 @@
+version: "2"
+
+linters:
+  # The standard set (errcheck, govet, ineffassign, staticcheck, unused) plus:
+  enable:
+    - errorlint # errors.Is/As instead of == on wrapped errors
+    - gocritic
+    - misspell
+    - nolintlint # every //nolint must name a linter and say why
+    - revive
+    - unconvert
+    - unparam
+    - usestdlibvars
+  exclusions:
+    paths:
+      - desktop/frontend # its node_modules can contain stray Go packages
+  settings:
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/Joh221105/cubby
+  exclusions:
+    paths:
+      - desktop/frontend

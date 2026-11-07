@@ -1,0 +1,45 @@
+# Wails project configuration for the Cubby desktop app.
+# After changing `info` or `fileAssociations`, run
+# `wails3 task common:update:build-assets` to regenerate the platform files,
+# then delete the build/ios and build/linux folders it recreates; Cubby only
+# targets macOS and Windows.
+version: '3'
+
+info:
+  companyName: "John Huang"
+  productName: "Cubby"
+  productIdentifier: "dev.john.cubby"
+  description: "A launcher for your own local-first apps"
+  copyright: "(c) 2026, John Huang"
+  comments: "Cubby"
+  version: "0.1.0"
+
+dev_mode:
+  root_path: .
+  log_level: warn
+  debounce: 1000
+  ignore:
+    dir:
+      - .git
+      - node_modules
+      - frontend
+      - bin
+    file:
+      - .DS_Store
+      - .gitignore
+      - .gitkeep
+      - "*_test.go"
+    watched_extension:
+      - "*.go"
+    git_ignore: true
+  executes:
+    - cmd: wails3 build DEV=true
+      type: blocking
+    - cmd: wails3 task common:dev:frontend
+      type: background
+    - cmd: wails3 task run
+      type: primary
+      exit_policy: shutdown
+
+# .cubby files open in Cubby (registered in milestone M6).
+fileAssociations:

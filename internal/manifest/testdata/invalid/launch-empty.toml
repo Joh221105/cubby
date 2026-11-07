@@ -1,0 +1,11 @@
+schema = 1
+
+[app]
+id = "dev.john.empty"
+name = "Empty"
+version = "1.0.0"
+
+[runtime]
+kind = "native"
+
+[launch]  # want error: [launch] has no launch target

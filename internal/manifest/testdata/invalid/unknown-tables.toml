@@ -1,0 +1,13 @@
+schema = 1
+
+[app]
+id = "dev.john.unknown"
+name = "Unknown"
+version = "1.0.0"
+
+[runtime]
+kind = "static"
+
+[lanch]  # want error: unknown key `lanch` # want error@file: missing the [launch] table
+type = "static-site"
+root = "."

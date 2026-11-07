@@ -1,0 +1,29 @@
+# The full example from the spec: a Vite web game.
+schema = 1
+
+[app]
+id = "dev.john.serve"          # reverse-DNS, stable forever
+name = "Serve"
+version = "0.4.0"
+summary = "Cooking roguelike with a match-3 core"
+icon = "assets/icon.png"
+screenshots = ["assets/shot-1.png", "assets/shot-2.png"]
+readme = "README.md"
+repo = "https://github.com/john/serve"
+tags = ["games"]
+
+[runtime]
+kind = "node"                  # native | static | python | node
+version = "20"
+
+[setup]
+run = "npm ci && npm run build"
+
+[launch]
+type = "web-server"            # window | web-server | static-site | cli
+run = "npm run preview -- --port $CUBBY_PORT"
+ready = { http = "/", timeout_secs = 30 }
+open = "browser"
+
+[package]
+exclude = ["node_modules", ".git", "dist"]

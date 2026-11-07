@@ -1,0 +1,17 @@
+schema = 1
+
+[app]
+id = "dev.john.static"
+name = "Static"
+version = "1.0.0"
+
+[runtime]
+kind = "static"
+version = "1"           # want error: static apps don't use `runtime.version`
+
+[setup]                 # want error: static apps have no setup step
+run = "npm run build"
+
+[launch]
+type = "web-server"     # want error: static apps must use type = "static-site"
+run = "npx serve"

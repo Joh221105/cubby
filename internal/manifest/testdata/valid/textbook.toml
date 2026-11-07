@@ -1,0 +1,18 @@
+# Plain HTML and JavaScript with no build step.
+schema = 1
+
+[app]
+id = "dev.john.textbook"
+name = "Interactive Textbook"
+version = "1.0.0"
+summary = "Chapters with live, editable examples"
+icon = "assets/icon.png"
+network = "none"
+tags = ["learning"]
+
+[runtime]
+kind = "static"
+
+[launch]
+type = "static-site"
+root = "site"

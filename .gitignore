@@ -1,0 +1,18 @@
+.DS_Store
+
+# Go build output
+/cubby
+/cubby.exe
+
+# Desktop app build output
+desktop/bin/
+desktop/.task/
+desktop/.wails/
+desktop/*.syso
+desktop/build/windows/nsis/MicrosoftEdgeWebview2Setup.exe
+
+# Frontend
+desktop/frontend/node_modules/
+# dist/ is built, but .gitkeep stays so the Go embed works on a fresh clone.
+desktop/frontend/dist/*
+!desktop/frontend/dist/.gitkeep

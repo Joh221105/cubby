@@ -1,0 +1,15 @@
+schema = 1
+
+[app]
+id = "dev.john.types"
+name = 42                       # want error: `app.name` must be a string, got an integer
+version = "1.0.0+build.7"       # want error: must be a semver version
+tags = "games"                  # want error: `app.tags` must be an array of strings, got a string
+screenshots = ["a.png", 2]      # want error: `app.screenshots` must be an array of strings
+
+[runtime]
+kind = "static"
+
+[launch]
+type = "static-site"
+root = "."
