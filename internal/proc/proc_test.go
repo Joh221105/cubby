@@ -115,6 +115,21 @@ func assertGone(t *testing.T, pid int, what string) {
 	}
 }
 
+// Start times go through the database at microsecond precision, so a
+// leftover must still be recognized from the stored value.
+func TestKillLeftoverRecognizesAStoredStartTime(t *testing.T) {
+	g, err := Start(helper("child"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.Stop() }) // in case the test fails before killing it
+	stored := time.UnixMicro(g.StartedAt().UnixMicro())
+	if killed, err := KillLeftover(g.Pid(), stored); err != nil || !killed {
+		t.Fatalf("KillLeftover() = %v, %v; want the program killed", killed, err)
+	}
+	assertGone(t, g.Pid(), "the leftover program")
+}
+
 func TestPidsListsTheWholeTree(t *testing.T) {
 	g, childPid := startTree(t, "parent")
 	pids, err := g.Pids()

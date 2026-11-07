@@ -54,6 +54,13 @@ func Start(cmd *exec.Cmd) (*Group, error) {
 	return g, nil
 }
 
+// sameStart reports whether two process start times are the same. Times are
+// compared to the microsecond, the precision Cubby stores them at; Windows
+// reports them more finely.
+func sameStart(a, b time.Time) bool {
+	return a.UnixMicro() == b.UnixMicro()
+}
+
 // Pid is the program's process ID.
 func (g *Group) Pid() int {
 	return g.cmd.Process.Pid

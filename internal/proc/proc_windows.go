@@ -184,7 +184,7 @@ func StartTime(pid int) (time.Time, error) {
 // reused PID is never touched. It reports whether it killed anything.
 func KillLeftover(pid int, started time.Time) (bool, error) {
 	leaderStarted, err := StartTime(pid)
-	if err != nil || !leaderStarted.Equal(started) {
+	if err != nil || !sameStart(leaderStarted, started) {
 		return false, nil // gone, or the PID now belongs to another process
 	}
 	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, uint32(pid))

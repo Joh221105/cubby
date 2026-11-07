@@ -32,7 +32,7 @@ func StartTime(pid int) (time.Time, error) {
 func KillLeftover(pid int, started time.Time) (bool, error) {
 	leaderStarted, err := StartTime(pid)
 	switch {
-	case err == nil && !leaderStarted.Equal(started):
+	case err == nil && !sameStart(leaderStarted, started):
 		// The PID belongs to another process now. If that process leads
 		// its own group, the group ID is taken by it; leave it alone.
 		if pgid, _ := unix.Getpgid(pid); pgid == pid {
