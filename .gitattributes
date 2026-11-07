@@ -1,0 +1,3 @@
+# Check out text files with LF endings on every OS. Windows would otherwise
+# convert them to CRLF, which gofmt rejects and which shifts manifest fixtures.
+* text=auto eol=lf
