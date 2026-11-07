@@ -55,8 +55,8 @@ export function DeleteCollection(id: number): $CancellablePromise<void> {
 }
 
 /**
- * Launch starts an app. Web apps open in the default browser, including
- * when the app was already running.
+ * Launch starts an app. A web app then opens in a window of its own (or the
+ * browser, if its manifest asks), including when it was already running.
  */
 export function Launch(id: string): $CancellablePromise<void> {
     return $Call.ByID(596541193, id);

@@ -44,6 +44,9 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 | D-034 | Installed manifests are cached in memory | Proposed | 2026-11-07 |
 | D-035 | The sidebar lists only Favorites and Apps for now | Accepted | 2026-11-07 |
 | D-036 | Play time isn't shown | Accepted | 2026-11-07 |
+| D-037 | Web apps open in a window of their own, shown by a separate viewer process | Accepted | 2026-11-07 |
+| D-038 | Each app gets the same port on every launch when it's free | Proposed | 2026-11-07 |
+| D-039 | Cubby's icon is a cubbyhole shelf, drawn as SVG | Accepted | 2026-11-07 |
 
 ## Template
 
@@ -114,7 +117,7 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 
 ## D-006: Schema v1 defaults for fields the spec left open
 
-- **Status:** Proposed · 2026-11-07
+- **Status:** Proposed · 2026-11-07 (the `open` default changed to `"window"` in D-037)
 - **Context:** The spec's examples leave a few manifest fields undefined or implied.
 - **Options considered:** Define them now; leave them out of v1.
 - **Decision:** An optional `[launch].port` lets apps that hardcode a port declare it. `ready` defaults to `{ http = "/", timeout_secs = 30 }` for `web-server` and `static-site` apps. `open` defaults to `"browser"` for those types, and `"none"` turns it off. `[app].version` must be semver without `+build` metadata, because Cubby's version folders use `+` for the content hash (`0.4.0+a1b2c3d`). `[app].id` must be reverse-DNS. Python apps may set both `[setup].requirements` and `[setup].run`; `run` happens after dependencies are installed. For native apps, `[launch].run` is a path to the executable or `.app` bundle rather than a command, so the validator can check that it exists. Static-site apps can't set `run` or `port`, since Cubby serves them itself. Paths always use forward slashes and must stay inside the app folder. A missing platform launch target is a warning, not an error, so single-platform native apps stay valid.
@@ -421,3 +424,33 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 - **John's reasons:** He doesn't think the play-time stat is needed.
 - **Drafted by Claude, confirm:** Most of these apps are tools rather than games, where time spent isn't a useful number.
 - **Revisit if:** Play time becomes useful for the write-up's numbers or for games in the library.
+
+## D-037: Web apps open in a window of their own, shown by a separate viewer process
+
+- **Status:** Accepted · 2026-11-07
+- **Context:** Web apps opened in the default browser, which makes them feel like websites rather than apps in a library. Showing them in Cubby's own windows looked simple, but Wails doesn't check where a call to Cubby's Go services comes from, so a page from someone else's app in one of Cubby's windows could launch or stop apps.
+- **Options considered:** Keep opening the browser; open app pages in Cubby's own windows; open them in a separate process with no services.
+- **Decision:** `open` gains a `"window"` value, now the default for web apps; `"browser"` and `"none"` remain. For `"window"`, Cubby starts itself again in viewer mode (`--cubby-viewer`): a separate process with one window on the app's URL and no services, titled with the app's name and showing its icon in the Dock where the OS can read the icon's format. Closing the window stops the app; stopping the app (or a crash) closes the window; launching a running app brings its window forward. Viewers quit when Cubby does (stdin closes, or on macOS the parent changes; on Windows the Job Object ends them).
+- **John's reasons:** He wants apps to open in their own windows rather than a webpage.
+- **Drafted by Claude, confirm:** The process boundary means an app's page can do no more than it could in a browser, whatever Wails allows inside a window. Each app also gets its own Dock or taskbar entry, like a desktop app.
+- **Revisit if:** Wails gains per-window origin checks for service calls, which would allow simpler in-process windows.
+
+## D-038: Each app gets the same port on every launch when it's free
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** Apps got a random free port each launch. Browser storage (localStorage, IndexedDB) is per origin, which includes the port, so a web app storing data in the page lost it on every launch, and in its own window there's no address bar to notice why.
+- **Options considered:** Random ports; a port remembered in the database; a port derived from the app's ID.
+- **Decision:** An app's preferred port is 41000 plus a hash of its ID modulo 8000 (below the 49152+ range macOS and Windows use for outgoing connections). It's used whenever it's free, for both web servers and static sites; otherwise any free port is. A manifest's fixed `port` still wins.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** Deriving it needs no storage and is the same on every machine. Two apps landing on the same preferred port just means the second gets a random one.
+- **Revisit if:** Apps keep losing browser storage because their preferred port is often taken; then remember the last port per app.
+
+## D-039: Cubby's icon is a cubbyhole shelf, drawn as SVG
+
+- **Status:** Accepted · 2026-11-07
+- **Context:** Cubby still used the Wails template's icon.
+- **Options considered:** A wordmark; an abstract mark; a literal cubby.
+- **Decision:** A 2×2 cubbyhole shelf on a dark navy squircle: a green Play tile, books, a toy, and one empty slot with a faint "+". The source is SVG in `desktop/build/icon-source` (with regeneration steps in its README). It's rendered to `appicon.png` for the macOS `.icns` and Windows `.ico`, used as an SVG layer for the macOS 26 icon, and shown in the sidebar and as the favicon.
+- **John's reasons:** Asked for an icon for Cubby.
+- **Drafted by Claude, confirm:** It says "a place to keep your apps" at a glance and uses the app's own palette.
+- **Revisit if:** The product name changes (an open question in the spec).

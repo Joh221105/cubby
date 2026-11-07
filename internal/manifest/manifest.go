@@ -113,7 +113,8 @@ type OpenMode string
 
 // Open modes.
 const (
-	OpenBrowser OpenMode = "browser"
+	OpenWindow  OpenMode = "window"  // in a window of its own, like a desktop app
+	OpenBrowser OpenMode = "browser" // in the default browser
 	OpenNone    OpenMode = "none"
 )
 

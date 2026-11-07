@@ -197,6 +197,7 @@ run = "Serve.exe"
 - Cubby injects `CUBBY_PORT` (a free port), `CUBBY_DATA_DIR` (per-app storage that survives updates), and `CUBBY_APP_ID` into every setup and launch. Commands and `env` values can use them as `$NAME` on every platform; Cubby fills them in itself (D-015), and the validator flags any other `$CUBBY_` name as a typo.
 - `[launch].env` sets extra variables for setup and launch. It can't set `CUBBY_*` or `PATH`, and platform tables merge into it variable by variable.
 - `[runtime].tools` names extra toolchains (`node`, `python`) by version; they're on `PATH` for setup and launch.
+- `[launch].open` is `"window"` (the default: a window of the app's own, shown by a separate viewer process with no access to Cubby's services), `"browser"`, or `"none"` (D-037).
 - Apps write user data only to `CUBBY_DATA_DIR`. The install folder may be replaced on every update.
 - `[app].network` is `"none"`, `"optional"`, or `"required"` and is shown before install. It is a declaration, not enforcement, in v1.
 - `[launch.macos]` and `[launch.windows]` override `[launch]` field by field.

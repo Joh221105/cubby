@@ -30,6 +30,10 @@ export function Sidebar({
   return (
     <nav className="sidebar" aria-label="Library">
       <div className="sidebar__top">
+        <div className="sidebar__brand">
+          <img src="/cubby.svg" alt="" draggable={false} />
+          Cubby
+        </div>
         <button
           type="button"
           className={`sidebar__home ${selectedId === null ? "is-active" : ""}`}

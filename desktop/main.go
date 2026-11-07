@@ -6,6 +6,7 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -17,6 +18,11 @@ import (
 var assets embed.FS
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == viewerFlag {
+		runViewer(os.Args[2:])
+		return
+	}
+
 	library := &LibraryService{}
 	app := application.New(application.Options{
 		Name:        "Cubby",

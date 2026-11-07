@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- The cubby: a 2x2 shelf of compartments, three holding apps and one free. -->
+  <rect x="236" y="236" width="552" height="552" rx="64" fill="#e9edf5"/>
+  <g fill="#1a2133">
+    <rect x="268" y="268" width="236" height="236" rx="36"/>
+    <rect x="520" y="268" width="236" height="236" rx="36"/>
+    <rect x="268" y="520" width="236" height="236" rx="36"/>
+    <rect x="520" y="520" width="236" height="236" rx="36"/>
+  </g>
+  <!-- Play: the launcher. -->
+  <rect x="304" y="304" width="164" height="164" rx="34" fill="#3dbb6e"/>
+  <path d="M366 346 L428 386 L366 426 Z" fill="#ffffff" stroke="#ffffff" stroke-width="10" stroke-linejoin="round"/>
+  <!-- Books. -->
+  <rect x="560" y="320" width="50" height="148" rx="10" fill="#ff8a3d"/>
+  <rect x="618" y="344" width="50" height="124" rx="10" fill="#5aa7ff"/>
+  <rect x="676" y="332" width="44" height="136" rx="10" fill="#a78bfa" transform="rotate(8 698 400)"/>
+  <!-- A toy. -->
+  <circle cx="386" cy="642" r="72" fill="#ff4f86"/>
+  <path d="M332 618 Q386 590 440 618" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="12" stroke-linecap="round"/>
+  <!-- Room for one more. -->
+  <path d="M638 600 V684 M596 642 H680" stroke="#3a4560" stroke-width="16" stroke-linecap="round"/>
+</svg>

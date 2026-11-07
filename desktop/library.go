@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"os"
+	"os/exec"
+	"sync"
 	"sync/atomic"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -12,6 +16,7 @@ import (
 	"github.com/Joh221105/cubby/internal/layout"
 	"github.com/Joh221105/cubby/internal/library"
 	"github.com/Joh221105/cubby/internal/manifest"
+	"github.com/Joh221105/cubby/internal/proc"
 )
 
 // changedEvent tells the UI to reload the library: an app was added, or one
@@ -31,6 +36,15 @@ func init() {
 type LibraryService struct {
 	lib      *library.Library
 	quitting atomic.Bool // the user confirmed stopping running apps
+
+	mu      sync.Mutex
+	windows map[string]*appWindow // open app windows, by app ID
+}
+
+// appWindow is a viewer process showing one web app (see viewer.go).
+type appWindow struct {
+	group *proc.Group
+	stdin io.WriteCloser // for commands such as "focus"
 }
 
 // Status summarizes the library's storage for the UI.
@@ -56,14 +70,24 @@ func (s *LibraryService) ServiceStartup(ctx context.Context, _ application.Servi
 	if err != nil {
 		return err
 	}
-	s.lib, err = library.Open(ctx, l, emitChanged)
+	s.windows = make(map[string]*appWindow)
+	s.lib, err = library.Open(ctx, l, s.changed)
 	return err
 }
 
-// ServiceShutdown stops every running app and closes the library.
+// ServiceShutdown closes app windows, stops every running app, and closes
+// the library.
 func (s *LibraryService) ServiceShutdown() error {
 	if s.lib == nil {
 		return nil
+	}
+	s.quitting.Store(true)
+	s.mu.Lock()
+	windows := s.windows
+	s.windows = map[string]*appWindow{}
+	s.mu.Unlock()
+	for _, w := range windows {
+		_ = w.group.Stop() // closing a viewer can't fail in a way worth reporting during shutdown
 	}
 	return s.lib.Close()
 }
@@ -116,17 +140,96 @@ func (s *LibraryService) importFolder(ctx context.Context, path string) AddAppRe
 	return out
 }
 
-// Launch starts an app. Web apps open in the default browser, including
-// when the app was already running.
+// Launch starts an app. A web app then opens in a window of its own (or the
+// browser, if its manifest asks), including when it was already running.
 func (s *LibraryService) Launch(ctx context.Context, id string) error {
 	launched, err := s.lib.Launch(ctx, id)
 	if err != nil || launched.URL == "" {
 		return err
 	}
-	if app := application.Get(); app != nil {
-		return app.Browser.OpenURL(launched.URL)
+	switch launched.Open {
+	case manifest.OpenWindow:
+		return s.showWindow(ctx, id, launched.URL)
+	case manifest.OpenBrowser:
+		if app := application.Get(); app != nil {
+			return app.Browser.OpenURL(launched.URL)
+		}
 	}
 	return nil
+}
+
+// showWindow opens the app's window, or brings it to the front if it's
+// already open.
+func (s *LibraryService) showWindow(ctx context.Context, id, url string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if w, ok := s.windows[id]; ok {
+		_, err := io.WriteString(w.stdin, "focus\n")
+		return err
+	}
+
+	app, err := s.lib.App(ctx, id)
+	if err != nil {
+		return err
+	}
+	icon := ""
+	if app.Icon != "" {
+		icon, _ = s.lib.AppFile(ctx, id, app.Icon) // no icon just means the default one
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(self, viewerArgs(url, app.Name, icon)...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	group, err := proc.Start(cmd)
+	if err != nil {
+		return fmt.Errorf("opening %s's window: %w", app.Name, err)
+	}
+	w := &appWindow{group: group, stdin: stdin}
+	s.windows[id] = w
+	go s.watchWindow(id, w)
+	return nil
+}
+
+// watchWindow stops the app once its window closes, as quitting a desktop
+// app would.
+func (s *LibraryService) watchWindow(id string, w *appWindow) {
+	<-w.group.Done()
+	s.mu.Lock()
+	if s.windows[id] == w {
+		delete(s.windows, id)
+	}
+	s.mu.Unlock()
+	if !s.quitting.Load() && s.lib.IsRunning(id) {
+		_ = s.lib.Stop(id) // a failed stop shows in the library as the app still running
+	}
+}
+
+// closeStaleWindows closes the windows of apps that are no longer running,
+// such as after Stop or a crash.
+func (s *LibraryService) closeStaleWindows() {
+	if s.lib == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, w := range s.windows {
+		if !s.lib.IsRunning(id) {
+			delete(s.windows, id)
+			go func() { _ = w.group.Stop() }() // the app is gone; its window has nothing to show
+		}
+	}
+}
+
+// changed runs whenever the library changes: it updates the UI and the app
+// windows.
+func (s *LibraryService) changed() {
+	emitChanged()
+	s.closeStaleWindows()
 }
 
 // RetrySetup runs an app's setup again after it failed.

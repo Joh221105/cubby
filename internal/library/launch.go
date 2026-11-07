@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"net"
 	"net/http"
@@ -28,6 +29,9 @@ type Launched struct {
 	// AlreadyRunning is true when the app was running before Launch; apps
 	// run one instance at a time.
 	AlreadyRunning bool `json:"alreadyRunning"`
+	// Open says how to show a web app: in a window of its own, in the
+	// browser, or not at all. Empty for window apps.
+	Open manifest.OpenMode `json:"open,omitempty"`
 }
 
 // runner is a running app: a process group or Cubby's static file server.
@@ -41,6 +45,7 @@ type runner interface {
 type instance struct {
 	runner
 	url     string
+	open    manifest.OpenMode
 	logPath string
 	cleanup func() // runs after the app exits, e.g. closing its log file
 
@@ -107,7 +112,7 @@ func (lib *Library) start(ctx context.Context, id string) (*instance, Launched, 
 	lib.mu.Lock()
 	defer lib.mu.Unlock()
 	if inst, ok := lib.running[id]; ok {
-		return inst, Launched{URL: inst.url, AlreadyRunning: true}, nil
+		return inst, Launched{URL: inst.url, Open: inst.open, AlreadyRunning: true}, nil
 	}
 
 	a, err := lib.store.App(ctx, id)
@@ -140,6 +145,9 @@ func (lib *Library) start(ctx context.Context, id string) (*instance, Launched, 
 	if err != nil {
 		return nil, Launched{}, fmt.Errorf("launching %s: %w", m.App.Name, err)
 	}
+	if inst.url != "" {
+		inst.open = target.Open
+	}
 	inst.sessionID, err = lib.store.StartSession(ctx, store.Session{
 		AppID: id, VersionID: a.Current.ID, PID: inst.pid, Port: inst.port, StartedAt: time.Now(),
 		ProcessStartedAt: inst.processStarted, LogPath: inst.logPath,
@@ -150,13 +158,17 @@ func (lib *Library) start(ctx context.Context, id string) (*instance, Launched, 
 	lib.running[id] = inst
 	lib.watchers.Add(1)
 	go lib.watch(id, inst)
-	return inst, Launched{URL: inst.url}, nil
+	return inst, Launched{URL: inst.url, Open: inst.open}, nil
 }
 
 func (lib *Library) startTarget(ctx context.Context, dir string, m *manifest.Manifest, target manifest.Launch) (*instance, error) {
 	switch target.Type {
 	case manifest.LaunchStaticSite:
-		srv, err := staticserve.Start(filepath.Join(dir, filepath.FromSlash(target.Root)), 0)
+		root := filepath.Join(dir, filepath.FromSlash(target.Root))
+		srv, err := staticserve.Start(root, preferredPort(m.App.ID))
+		if err != nil {
+			srv, err = staticserve.Start(root, 0) // the preferred port is taken
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -174,7 +186,7 @@ func (lib *Library) startProcess(ctx context.Context, dir string, m *manifest.Ma
 	port := target.Port
 	if port == 0 {
 		var err error
-		if port, err = freePort(); err != nil {
+		if port, err = portFor(m.App.ID); err != nil {
 			return nil, err
 		}
 	}
@@ -268,6 +280,14 @@ func (lib *Library) watch(id string, inst *instance) {
 	lib.notify()
 }
 
+// IsRunning reports whether the app is running, starting, or stopping.
+func (lib *Library) IsRunning(id string) bool {
+	lib.mu.Lock()
+	defer lib.mu.Unlock()
+	_, ok := lib.running[id]
+	return ok
+}
+
 // RunningCount is how many apps are running, including any starting or
 // stopping.
 func (lib *Library) RunningCount() int {
@@ -316,8 +336,35 @@ func executable(dir, run string) (string, error) {
 	return filepath.Join(path, "Contents", "MacOS", info.Executable), nil
 }
 
+// Preferred ports fall in 41000-48999, below the range macOS and Windows hand
+// out for outgoing connections (49152 and up).
+const (
+	preferredPortBase  = 41000
+	preferredPortRange = 8000
+)
+
+// preferredPort is the port an app gets whenever it's free: derived from its
+// ID, so it's the same on every launch. Browser storage (localStorage,
+// IndexedDB) belongs to an origin, which includes the port, so a stable port
+// is what lets a web app keep its saved state between launches.
+func preferredPort(appID string) int {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(appID)) // writing to a hash never fails
+	return preferredPortBase + int(h.Sum32()%preferredPortRange)
+}
+
+// portFor returns the app's preferred port if it's free, or any free port.
+func portFor(appID string) (int, error) {
+	port := preferredPort(appID)
+	if l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
+		return port, l.Close()
+	}
+	return freePort()
+}
+
 // freePort asks the OS for an unused localhost port. Another program could
-// take it before the app does; reserving ports properly is part of M3.
+// take it before the app does, in which case the app's readiness check fails
+// with a message saying so.
 func freePort() (int, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

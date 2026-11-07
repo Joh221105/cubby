@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -680,5 +681,44 @@ func TestOpenCleansUpAfterAHardQuit(t *testing.T) {
 	last, err := lib.store.LastSessions(ctx)
 	if err != nil || last[v.AppID].EndReason != store.EndLost {
 		t.Errorf("leftover session = %+v, %v; want it closed as lost", last[v.AppID], err)
+	}
+}
+
+func TestAppsKeepTheirPortAcrossLaunches(t *testing.T) {
+	ctx := context.Background()
+	lib, _ := openLibrary(t)
+	src := newAppFolder(t, map[string]string{"cubby.toml": textbookManifest, "site/index.html": "hi"})
+	if _, err := lib.Import(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	launchURL := func() string {
+		t.Helper()
+		launched, err := lib.Launch(ctx, "dev.john.textbook")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if launched.Open != "window" {
+			t.Errorf("Open = %q, want web apps to open in a window by default", launched.Open)
+		}
+		if err := lib.Stop("dev.john.textbook"); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, func() bool { return !lib.IsRunning("dev.john.textbook") }, "the app to stop")
+		return launched.URL
+	}
+	first, second := launchURL(), launchURL()
+	want := fmt.Sprintf(":%d/", preferredPort("dev.john.textbook"))
+	if first != second || !strings.HasSuffix(first, want) {
+		t.Errorf("URLs = %s then %s, want the preferred port %s both times", first, second, want)
+	}
+
+	// With its port taken, the app still launches, on another port.
+	taken, err := net.Listen("tcp", "127.0.0.1"+strings.TrimSuffix(want, "/"))
+	if err != nil {
+		t.Skipf("couldn't occupy the preferred port: %v", err)
+	}
+	defer taken.Close() //nolint:errcheck // test cleanup
+	if third := launchURL(); third == first {
+		t.Errorf("launched on the taken port %s", third)
 	}
 }

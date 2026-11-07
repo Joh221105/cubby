@@ -1102,3 +1102,24 @@ kbd {
 .main.file-drop-target-active .drop-hint {
   display: grid;
 }
+
+/* ---------- Brand ---------- */
+
+.sidebar__brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px 4px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.sidebar__brand img {
+  width: 26px;
+  height: 26px;
+  /* the icon's squircle sits inside a 10% margin; crop it so the logo fills its box */
+  object-fit: cover;
+  object-position: center;
+  transform: scale(1.22);
+}

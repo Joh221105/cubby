@@ -85,6 +85,9 @@ run = {{q .Run}}
 # $CUBBY_DATA_DIR is a folder for the app's data that survives updates.
 env = {{env .Env}}
 {{- end}}
+{{- if eq (printf "%s" .LaunchType) "web-server" "static-site"}}
+# open = "browser"  # web apps open in a window of their own; "browser" uses the default browser
+{{- end}}
 {{- end}}
 {{- if .MacOSRun}}
 

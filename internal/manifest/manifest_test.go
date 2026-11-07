@@ -108,8 +108,8 @@ func TestParseFillsWebDefaults(t *testing.T) {
 	if l.Ready == nil || *l.Ready != (Ready{HTTP: DefaultReadyHTTP, Timeout: DefaultReadyTimeout}) {
 		t.Errorf("Ready = %+v, want the defaults", l.Ready)
 	}
-	if l.Open != OpenBrowser {
-		t.Errorf("Open = %q, want %q", l.Open, OpenBrowser)
+	if l.Open != OpenWindow {
+		t.Errorf("Open = %q, want %q", l.Open, OpenWindow)
 	}
 }
 

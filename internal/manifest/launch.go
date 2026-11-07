@@ -133,7 +133,7 @@ func (v *validator) readLaunch(t *table, rt Runtime) launchSpec {
 	}
 	if open, ok := t.str("open"); ok {
 		key := t.keyPath("open")
-		s.open = field[OpenMode]{enum(v, key, open, OpenBrowser, OpenNone), key}
+		s.open = field[OpenMode]{enum(v, key, open, OpenWindow, OpenBrowser, OpenNone), key}
 	}
 	if port, ok := t.int("port"); ok {
 		key := t.keyPath("port")
@@ -254,7 +254,7 @@ func (v *validator) resolveLaunch(s launchSpec, rt Runtime, setup Setup, at laun
 			l.Ready = &s.ready.value
 		}
 		if !s.open.isSet() {
-			l.Open = OpenBrowser
+			l.Open = OpenWindow
 		}
 	} else {
 		const fix = "remove it; it only applies to web-server and static-site apps"
