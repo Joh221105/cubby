@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { LibraryApp } from "./types";
-import { formatLastLaunched, formatPlayTime, matchesQuery, pressPlay, recentApps, sidebarGroups, sortApps } from "./view";
+import {
+  formatLastLaunched,
+  formatPlayTime,
+  fuzzyScore,
+  matchesQuery,
+  pressPlay,
+  recentApps,
+  searchApps,
+  sidebarGroups,
+  sortApps,
+} from "./view";
 
 function app(overrides: Partial<LibraryApp> & Pick<LibraryApp, "id" | "name">): LibraryApp {
   return {
@@ -14,6 +24,8 @@ function app(overrides: Partial<LibraryApp> & Pick<LibraryApp, "id" | "name">): 
     source: { kind: "folder", label: "" },
     addedAt: 0,
     playTimeMs: 0,
+    screenshotUrls: [],
+    readmePath: undefined,
     ...overrides,
   };
 }
@@ -24,20 +36,62 @@ const notes = app({ id: "notes", name: "Notes", playTimeMs: 50 });
 const apps = [serve, book, notes];
 
 describe("sidebarGroups", () => {
-  it("puts Running and Favorites first, then collections, then the rest", () => {
-    const groups = sidebarGroups(apps, "");
+  const collections = [
+    { id: 1, name: "Games" },
+    { id: 2, name: "Learning" },
+    { id: 3, name: "Empty" },
+  ];
+  const now = 1_000;
+
+  it("orders Running, Favorites, Recents, collections, then All apps", () => {
+    const groups = sidebarGroups(apps, collections, "", now);
     expect(groups.map((g) => [g.title, g.apps.map((a) => a.id)])).toEqual([
       ["Running", ["serve"]],
       ["Favorites", ["serve"]],
+      ["Recents", ["serve", "book"]],
       ["Games", ["serve", "book"]],
       ["Learning", ["book"]],
-      ["Uncategorized", ["notes"]],
+      ["Empty", []],
+      ["All apps", ["notes", "serve", "book"]],
     ]);
+    expect(groups.find((g) => g.title === "Games")?.collectionId).toBe(1);
   });
 
-  it("drops groups that the search leaves empty", () => {
-    expect(sidebarGroups(apps, "examples").map((g) => g.title)).toEqual(["Games", "Learning"]);
-    expect(sidebarGroups(apps, "nothing matches")).toEqual([]);
+  it("leaves out apps launched more than 30 days ago from Recents", () => {
+    const later = 31 * 86_400_000 + 300;
+    expect(sidebarGroups(apps, [], "", later).map((g) => g.title)).not.toContain("Recents");
+  });
+
+  it("drops groups that the search leaves empty, including collections", () => {
+    expect(sidebarGroups(apps, collections, "examples", now).map((g) => g.title)).toEqual([
+      "Recents",
+      "Games",
+      "Learning",
+      "All apps",
+    ]);
+    expect(sidebarGroups(apps, collections, "nothing matches", now)).toEqual([]);
+  });
+});
+
+describe("fuzzyScore and searchApps", () => {
+  it("matches letters in order", () => {
+    expect(fuzzyScore("bo", "BigO")).not.toBeNull();
+    expect(fuzzyScore("txb", "Interactive Textbook")).not.toBeNull();
+    expect(fuzzyScore("ob", "BigO")).toBeNull();
+    expect(fuzzyScore("", "anything")).toBe(0);
+  });
+
+  it("prefers word starts and runs of letters", () => {
+    const score = (q: string, text: string) => fuzzyScore(q, text) ?? -Infinity;
+    expect(score("tex", "Textbook")).toBeGreaterThan(score("tex", "The extra"));
+    expect(score("serv", "Serve")).toBeGreaterThan(score("serv", "Desktop observer"));
+  });
+
+  it("ranks name matches above summary matches", () => {
+    const tools = app({ id: "t", name: "Toolbox", summary: "" });
+    const mention = app({ id: "m", name: "Notes", summary: "toolbox notes" });
+    expect(searchApps([mention, tools], "toolbox").map((a) => a.id)).toEqual(["t", "m"]);
+    expect(searchApps([mention, tools], "zzz")).toEqual([]);
   });
 });
 

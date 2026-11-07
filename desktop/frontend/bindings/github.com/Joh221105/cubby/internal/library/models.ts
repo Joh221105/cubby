@@ -44,7 +44,26 @@ export interface App {
      * LogPath is the last launch's log file.
      */
     "logPath"?: string;
+
+    /**
+     * SetupLogPath is the latest setup log, if the app has a setup step.
+     */
+    "setupLogPath"?: string;
+
+    /**
+     * Files from the installed version, as paths relative to its folder;
+     * AppFile resolves them.
+     */
+    "icon"?: string;
+    "screenshots": string[] | null;
+    "readme"?: string;
+    "repo"?: string;
 }
+
+/**
+ * Collection is a user-named group of apps.
+ */
+export type Collection = store$0.Collection;
 
 /**
  * Exit describes how an app's last launch ended.

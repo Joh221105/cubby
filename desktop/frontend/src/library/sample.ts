@@ -5,16 +5,20 @@ import type { Library, LibraryApp } from "./types";
 import { pressPlay } from "./view";
 
 /**
- * A client backed by the sample library. Play and Stop are simulated, and
- * Add app always fails with sample errors, so the error panel can be designed.
+ * A client backed by the sample library. Play, Stop, favorites, and
+ * collections change it in memory; Add app always fails with sample errors,
+ * so the error panel can be designed.
  */
 export function sampleClient(now: number): LibraryClient {
   let library = sampleLibrary(now);
   const listeners = new Set<() => void>();
-  const press = async (id: string) => {
-    library = { ...library, apps: library.apps.map((app) => (app.id === id ? pressPlay(app, Date.now()) : app)) };
-    listeners.forEach((listener) => listener());
+  const changed = () => listeners.forEach((listener) => listener());
+  const updateApp = (id: string, update: (app: LibraryApp) => LibraryApp) => {
+    library = { ...library, apps: library.apps.map((app) => (app.id === id ? update(app) : app)) };
+    changed();
   };
+  const press = async (id: string) => updateApp(id, (app) => pressPlay(app, Date.now()));
+  const collectionName = (id: number) => library.collections.find((c) => c.id === id)?.name ?? "";
 
   return {
     load: async () => library,
@@ -36,11 +40,67 @@ export function sampleClient(now: number): LibraryClient {
     stop: press,
     retrySetup: press,
     openLog: async () => undefined,
+    openSetupLog: async () => undefined,
+    readme: async (id) => sampleReadme(library.apps.find((app) => app.id === id)?.name ?? "App"),
+    setFavorite: async (id, favorite) => updateApp(id, (app) => ({ ...app, favorite })),
+    async addToCollection(appId, name) {
+      const existing = library.collections.find((c) => c.name.toLowerCase() === name.trim().toLowerCase());
+      if (!existing) {
+        const id = Math.max(0, ...library.collections.map((c) => c.id)) + 1;
+        library = { ...library, collections: [...library.collections, { id, name: name.trim() }] };
+      }
+      const canonical = existing?.name ?? name.trim();
+      updateApp(appId, (app) =>
+        app.collections.includes(canonical) ? app : { ...app, collections: [...app.collections, canonical] },
+      );
+    },
+    removeFromCollection: async (appId, collectionId) =>
+      updateApp(appId, (app) => ({ ...app, collections: app.collections.filter((c) => c !== collectionName(collectionId)) })),
+    async renameCollection(id, name) {
+      const old = collectionName(id);
+      library = {
+        ...library,
+        collections: library.collections.map((c) => (c.id === id ? { ...c, name } : c)),
+        apps: library.apps.map((app) => ({ ...app, collections: app.collections.map((c) => (c === old ? name : c)) })),
+      };
+      changed();
+    },
+    async deleteCollection(id) {
+      const old = collectionName(id);
+      library = {
+        ...library,
+        collections: library.collections.filter((c) => c.id !== id),
+        apps: library.apps.map((app) => ({ ...app, collections: app.collections.filter((c) => c !== old) })),
+      };
+      changed();
+    },
+    openExternal: async (url) => void window.open(url, "_blank", "noopener"),
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    onDropImport: () => () => undefined,
   };
+}
+
+function sampleReadme(name: string): string {
+  return [
+    `# ${name}`,
+    "",
+    "A small app from the **sample library**, so the README panel can be designed in a browser.",
+    "",
+    "## Running it",
+    "",
+    "Press **Play**. Cubby sets up its runtime the first time and keeps your data between versions.",
+    "",
+    "- Works offline",
+    "- Saves to `$CUBBY_DATA_DIR`",
+    "- [Project page](https://example.com)",
+    "",
+    "```sh",
+    "cubby import ~/dev/" + name.toLowerCase().replaceAll(" ", "-"),
+    "```",
+  ].join("\n");
 }
 
 const HOUR = 60 * 60 * 1000;
@@ -57,14 +117,12 @@ export function sampleLibrary(now: number): Library {
     source: { kind: "folder", label: `~/dev/${a.id.split(".").at(-1) ?? a.id}` },
     addedAt: now - 30 * DAY,
     playTimeMs: 0,
+    screenshotUrls: [],
+    readmePath: "README.md",
     ...a,
   });
 
-  return {
-    location: "~/Library/Application Support/Cubby",
-    schemaVersion: 1,
-    sample: true,
-    apps: [
+  const apps: LibraryApp[] = [
       app({
         id: "dev.john.serve",
         name: "Serve",
@@ -167,6 +225,13 @@ export function sampleLibrary(now: number): Library {
           ].join("\n"),
         },
       }),
-    ],
+  ];
+  const names = [...new Set(apps.flatMap((app) => app.collections))].sort();
+  return {
+    location: "~/Library/Application Support/Cubby",
+    schemaVersion: 2,
+    sample: true,
+    apps,
+    collections: names.map((name, i) => ({ id: i + 1, name })),
   };
 }

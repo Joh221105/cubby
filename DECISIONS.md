@@ -38,6 +38,10 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 | D-028 | Every launch is a session row that records how it ended; crashes keep the last 50 lines of stderr | Proposed | 2026-11-07 |
 | D-029 | After a hard quit, leftovers are found by PID plus OS start time and stopped | Proposed | 2026-11-07 |
 | D-030 | Quitting with apps running offers Stop and Quit or Cancel, not "keep running" | Proposed | 2026-11-07 |
+| D-031 | Collections live in the database; manifest tags seed them on an app's first import only | Proposed | 2026-11-07 |
+| D-032 | App images and READMEs are treated as untrusted in Cubby's window | Proposed | 2026-11-07 |
+| D-033 | ⌘K opens a fuzzy command palette; the sidebar box only filters | Proposed | 2026-11-07 |
+| D-034 | Installed manifests are cached in memory | Proposed | 2026-11-07 |
 
 ## Template
 
@@ -355,3 +359,43 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 - **John's reasons:** Not stated yet.
 - **Drafted by Claude, confirm:** On Windows the Job Objects that make Stop reliable also kill every app when Cubby exits, so "keep running" couldn't be honored there, and apps left running on macOS would be orphans that Cubby stops on its next start anyway (D-029).
 - **Revisit if:** Running apps without Cubby open becomes a goal, which would need jobs that outlive Cubby and re-adopting apps on start.
+
+## D-031: Collections live in the database; manifest tags seed them on an app's first import only
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** The spec says manifest `tags` seed collections on import and that John can add and rename collections freely. Until M4, the sidebar grouped apps by tags straight from the manifest, which can't be edited.
+- **Options considered:** Keep tags as collections; store collections in the database and seed them from tags every import; seed them on the first import only.
+- **Decision:** Collections and memberships live in the `collections` and `app_collections` tables. An app's tags create or join collections (matched without regard to case) the first time it's imported; later versions don't touch its collections. Collections can be created from an app's page, renamed or deleted from the sidebar, and stay when empty. The sidebar shows Running, Favorites, Recents (launched in the last 30 days, up to 8), each collection, then All apps.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** Re-seeding on every update would undo the user's own arrangement each time an app changes. Keeping empty collections means a new collection doesn't disappear before the first app goes in.
+- **Revisit if:** Shared apps (M5, M6) should suggest collections to the recipient, which may want a prompt rather than silent seeding.
+
+## D-032: App images and READMEs are treated as untrusted in Cubby's window
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** App pages show an app's icon, screenshots, and README. Once sharing exists those come from other people, and Cubby's window can call Go services that launch apps, so anything an app ships must not be able to run script there.
+- **Options considered:** Serve the app's folder as-is; serve only images, with restrictions; copy images elsewhere at import.
+- **Decision:** `/app-files/<app id>/<path>` serves only image files (PNG, JPEG, GIF, WebP, AVIF, SVG, ICO) from the app's installed version, resolved so a path can't leave it, with `nosniff` and a `sandbox` content security policy. READMEs render with react-markdown, which doesn't render raw HTML. Their images load only from inside the app (relative to the README), remote images are shown as placeholders rather than loaded, and only `http(s)` links open, in the default browser, never in Cubby's window.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** It closes the obvious route from a shared README to Cubby's privileged window, and not loading remote images keeps a README from tracking who opened it. Serving from the installed copy means images update with the app.
+- **Revisit if:** READMEs commonly rely on remote badges or images, which could be allowed per app after the review screen in M5.
+
+## D-033: ⌘K opens a fuzzy command palette; the sidebar box only filters
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** The spec wants `Cmd+K`/`Ctrl+K` fuzzy search where Enter launches and Shift+Enter opens the app page. Until M4, ⌘K focused the sidebar's search box.
+- **Options considered:** Make the sidebar box fuzzy and keyboard-driven; a separate palette.
+- **Decision:** ⌘K toggles a palette over the window. Every query letter must appear in order; consecutive letters and word starts score more, name matches count double, and with no query it lists recent apps. Arrow keys move, Enter launches, Shift+Enter opens the page, Escape closes. The sidebar box stays a plain filter of the list.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** Launching is the palette's job and browsing is the sidebar's; keeping them apart means filtering the sidebar never launches anything by accident. The scoring is small, tested, and dependency-free.
+- **Revisit if:** The palette needs more than apps (commands like "Add app" or "Open setup log").
+
+## D-034: Installed manifests are cached in memory
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** The library should render in under 300 ms with 100 apps, and the UI reloads the list after every change. Listing apps read and validated each app's manifest from disk every time.
+- **Options considered:** Store manifest fields in the database; cache parsed manifests in memory.
+- **Decision:** Parsed manifests are cached by version folder for as long as Cubby runs. A test imports 100 apps and requires a warm listing in under 100 ms (with the race detector on).
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** Installed versions never change, so the cache can't go stale and needs no invalidation, and the database stays free of duplicated manifest data.
+- **Revisit if:** Uninstall or "Free up space" (M6) deletes version folders, which should then drop their cache entries.

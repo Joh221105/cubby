@@ -4,3 +4,7 @@
 export {
     EndReason
 } from "./models.js";
+
+export type {
+    Collection
+} from "./models.js";

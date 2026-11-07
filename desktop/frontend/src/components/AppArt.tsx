@@ -4,17 +4,26 @@ import type { LibraryApp } from "../library/types";
 type Variant = "icon" | "capsule" | "wide" | "hero";
 
 /**
- * An app's cover art: its own image when it has one, otherwise a gradient
- * derived from its id (so it never changes) with its initials on top.
+ * An app's art. Icons use the app's icon. Landscape art (the Recent shelf and
+ * the hero) uses its first screenshot, which is landscape too; tall capsules
+ * use it only for apps without an icon, since cropping a wide screenshot to a
+ * narrow tile rarely shows anything. Otherwise it's a gradient derived from
+ * the app's ID (so it never changes) with the icon or initials on top.
  */
 export function AppArt({ app, variant }: { app: LibraryApp; variant: Variant }) {
   const className = `art art--${variant}`;
-  if (app.artUrl) {
-    return <img className={className} src={app.artUrl} alt="" draggable={false} />;
+  const image =
+    variant === "icon" ? app.iconUrl : variant === "capsule" && app.iconUrl ? undefined : app.artUrl;
+  if (image) {
+    return <img className={className} src={image} alt="" draggable={false} loading="lazy" />;
   }
   return (
     <div className={className} style={gradientFor(app.id)} aria-hidden="true">
-      <span className="art__initials">{initials(app.name)}</span>
+      {app.iconUrl && variant !== "icon" ? (
+        <img className="art__icon" src={app.iconUrl} alt="" draggable={false} loading="lazy" />
+      ) : (
+        <span className="art__initials">{initials(app.name)}</span>
+      )}
     </div>
   );
 }

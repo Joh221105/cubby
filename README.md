@@ -2,7 +2,7 @@
 
 A desktop launcher for macOS and Windows that turns scattered personal projects into one game-library-style app library. Each app describes itself in a small `cubby.toml`; Cubby validates it, will provision its runtime (Python, Node, or none), and launches, tracks, and stops it with one click. Apps can be shared privately, through a private GitHub repo or a single `.cubby` file, without hosting anything.
 
-**Status:** milestone M3 (Supervision), Gate 1. Static sites, native apps, and Python and Node web apps can be imported, set up, launched, and stopped, with nothing left running afterwards on macOS or Windows (checked in CI). Cubby downloads the Node and Python each app asks for and never uses what's installed on the machine. Crashes are recorded with the end of the app's stderr, and play time and recents come from launch history. See [`Cubby.md`](Cubby.md) for the full spec and roadmap, and [`DECISIONS.md`](DECISIONS.md) for why things are built the way they are.
+**Status:** milestone M4 (Library UX), past Gate 1. Static sites, native apps, and Python and Node web apps can be imported, set up, launched, and stopped, with nothing left running afterwards on macOS or Windows (checked in CI). Cubby downloads the Node and Python each app asks for and never uses what's installed on the machine. Crashes are recorded with the end of the app's stderr, and play time and recents come from launch history. The library has favorites, collections, app pages with screenshots and READMEs, a ⌘K palette, and drag-and-drop import (M4). See [`Cubby.md`](Cubby.md) for the full spec and roadmap, and [`DECISIONS.md`](DECISIONS.md) for why things are built the way they are.
 
 ## Layout
 

@@ -28,6 +28,7 @@ export interface LibraryApp {
   runtime: RuntimeKind;
   status: AppStatus;
   favorite: boolean;
+  /** Names of the collections the app is in. */
   collections: string[];
   network: Network;
   source: { kind: SourceKind; label: string };
@@ -38,12 +39,27 @@ export interface LibraryApp {
   lastExit?: LastExit;
   /** The last launch's log file. */
   logPath?: string;
-  /** Optional cover art, such as the manifest's first screenshot. */
+  /** The latest setup log, for apps with a setup step. */
+  setupLogPath?: string;
+  /** URLs of the app's own images. */
+  iconUrl?: string;
+  screenshotUrls: string[];
+  /** Cover art: the first screenshot, if any. */
   artUrl?: string;
+  /** The README's path in the app, if it has one; its links and images are relative to it. */
+  readmePath?: string;
+  repo?: string;
+}
+
+export interface Collection {
+  id: number;
+  name: string;
 }
 
 export interface Library {
   apps: LibraryApp[];
+  /** Every collection, including empty ones, in sidebar order. */
+  collections: Collection[];
   /** Where the library lives on disk. */
   location: string;
   schemaVersion: number;

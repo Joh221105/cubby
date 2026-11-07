@@ -415,10 +415,10 @@ Done when an automated test launches each fixture app, stops it, and finds zero 
 
 ### M4 Library UX
 
-- [ ] Sidebar: All, Recents, Favorites, Running, collections
-- [ ] App page: screenshots, README, repo link, play time, setup log
-- [ ] Command palette with fuzzy search and keyboard launch
-- [ ] Drag-and-drop import with inline validation errors
+- [x] Sidebar: All, Recents, Favorites, Running, collections
+- [x] App page: screenshots, README, repo link, play time, setup log
+- [x] Command palette with fuzzy search and keyboard launch
+- [x] Drag-and-drop import with inline validation errors
 
 Done when all of John's existing apps live in Cubby and it is how he launches them for a full week.
 

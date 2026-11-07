@@ -6,6 +6,9 @@ id = "dev.john.textbook"
 name = "Interactive Textbook"
 version = "1.0.0"
 summary = "Chapters with live, editable examples"
+icon = "assets/icon.svg"
+screenshots = ["assets/screenshot.jpg"]
+readme = "README.md"
 network = "none"
 tags = ["learning"]
 

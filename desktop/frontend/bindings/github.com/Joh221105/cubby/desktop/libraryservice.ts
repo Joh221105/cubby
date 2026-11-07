@@ -27,10 +27,31 @@ export function AddApp(): $CancellablePromise<$models.AddAppResult> {
 }
 
 /**
+ * AddToCollection puts an app in the named collection, creating it if needed.
+ */
+export function AddToCollection(appID: string, name: string): $CancellablePromise<void> {
+    return $Call.ByID(4073743456, appID, name);
+}
+
+/**
  * Apps lists every app in the library.
  */
 export function Apps(): $CancellablePromise<library$0.App[] | null> {
     return $Call.ByID(1793417026);
+}
+
+/**
+ * Collections lists every collection, including empty ones.
+ */
+export function Collections(): $CancellablePromise<library$0.Collection[] | null> {
+    return $Call.ByID(3271190991);
+}
+
+/**
+ * DeleteCollection deletes a collection; its apps stay in the library.
+ */
+export function DeleteCollection(id: number): $CancellablePromise<void> {
+    return $Call.ByID(3280660749, id);
 }
 
 /**
@@ -49,10 +70,45 @@ export function OpenLog(id: string): $CancellablePromise<void> {
 }
 
 /**
+ * OpenSetupLog opens the app's latest setup log in the default viewer.
+ */
+export function OpenSetupLog(id: string): $CancellablePromise<void> {
+    return $Call.ByID(571170235, id);
+}
+
+/**
+ * Readme returns the text of the app's README, or "" if it has none.
+ */
+export function Readme(appID: string): $CancellablePromise<string> {
+    return $Call.ByID(3461468604, appID);
+}
+
+/**
+ * RemoveFromCollection takes an app out of a collection.
+ */
+export function RemoveFromCollection(appID: string, collectionID: number): $CancellablePromise<void> {
+    return $Call.ByID(1937435078, appID, collectionID);
+}
+
+/**
+ * RenameCollection renames a collection.
+ */
+export function RenameCollection(id: number, name: string): $CancellablePromise<void> {
+    return $Call.ByID(279201700, id, name);
+}
+
+/**
  * RetrySetup runs an app's setup again after it failed.
  */
 export function RetrySetup(id: string): $CancellablePromise<void> {
     return $Call.ByID(252966273, id);
+}
+
+/**
+ * SetFavorite marks or unmarks an app as a favorite.
+ */
+export function SetFavorite(appID: string, favorite: boolean): $CancellablePromise<void> {
+    return $Call.ByID(3465258330, appID, favorite);
 }
 
 /**

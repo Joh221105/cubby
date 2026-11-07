@@ -18,6 +18,14 @@ import (
 // started or stopped (including on its own).
 const changedEvent = "library:changed"
 
+// importedEvent carries the result of importing a folder dropped on the
+// window, so the UI can show what happened.
+const importedEvent = "library:imported"
+
+func init() {
+	application.RegisterEvent[AddAppResult](importedEvent)
+}
+
 // LibraryService gives the UI access to Cubby's library. Its exported methods
 // are callable from TypeScript through generated bindings.
 type LibraryService struct {
@@ -129,6 +137,66 @@ func (s *LibraryService) RetrySetup(ctx context.Context, id string) error {
 // Stop stops an app and everything it started.
 func (s *LibraryService) Stop(id string) error {
 	return s.lib.Stop(id)
+}
+
+// Collections lists every collection, including empty ones.
+func (s *LibraryService) Collections(ctx context.Context) ([]library.Collection, error) {
+	return s.lib.Collections(ctx)
+}
+
+// AddToCollection puts an app in the named collection, creating it if needed.
+func (s *LibraryService) AddToCollection(ctx context.Context, appID, name string) error {
+	return s.lib.AddToCollection(ctx, appID, name)
+}
+
+// RemoveFromCollection takes an app out of a collection.
+func (s *LibraryService) RemoveFromCollection(ctx context.Context, appID string, collectionID int64) error {
+	return s.lib.RemoveFromCollection(ctx, appID, collectionID)
+}
+
+// RenameCollection renames a collection.
+func (s *LibraryService) RenameCollection(ctx context.Context, id int64, name string) error {
+	return s.lib.RenameCollection(ctx, id, name)
+}
+
+// DeleteCollection deletes a collection; its apps stay in the library.
+func (s *LibraryService) DeleteCollection(ctx context.Context, id int64) error {
+	return s.lib.DeleteCollection(ctx, id)
+}
+
+// SetFavorite marks or unmarks an app as a favorite.
+func (s *LibraryService) SetFavorite(ctx context.Context, appID string, favorite bool) error {
+	return s.lib.SetFavorite(ctx, appID, favorite)
+}
+
+// Readme returns the text of the app's README, or "" if it has none.
+func (s *LibraryService) Readme(ctx context.Context, appID string) (string, error) {
+	return s.lib.Readme(ctx, appID)
+}
+
+// OpenSetupLog opens the app's latest setup log in the default viewer.
+func (s *LibraryService) OpenSetupLog(ctx context.Context, id string) error {
+	app, err := s.lib.App(ctx, id)
+	if err != nil {
+		return err
+	}
+	if app.SetupLogPath == "" {
+		return fmt.Errorf("%s has no setup log", app.Name)
+	}
+	return application.Get().Browser.OpenFile(app.SetupLogPath)
+}
+
+// importDropped imports folders dropped on the window, one at a time in the
+// background, and reports each result to the UI.
+func (s *LibraryService) importDropped(paths []string) {
+	go func() {
+		for _, p := range paths {
+			result := s.importFolder(context.Background(), p)
+			if app := application.Get(); app != nil {
+				app.Event.Emit(importedEvent, result)
+			}
+		}
+	}()
 }
 
 // OpenLog opens the app's most recent launch log in the default viewer.

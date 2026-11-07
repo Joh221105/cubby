@@ -37,6 +37,10 @@ type Library struct {
 	mu        sync.Mutex
 	running   map[string]*instance // by app ID
 	settingUp map[int64]bool       // version IDs whose setup is running
+
+	// manifests caches each installed version's manifest by folder. Versions
+	// never change once installed, so a cached manifest never goes stale.
+	manifests sync.Map
 }
 
 // Open opens the library in l, creating it if needed. onChange, if not nil,
@@ -121,6 +125,15 @@ type App struct {
 	LastExit *Exit `json:"lastExit,omitempty"`
 	// LogPath is the last launch's log file.
 	LogPath string `json:"logPath,omitempty"`
+	// SetupLogPath is the latest setup log, if the app has a setup step.
+	SetupLogPath string `json:"setupLogPath,omitempty"`
+
+	// Files from the installed version, as paths relative to its folder;
+	// AppFile resolves them.
+	Icon        string   `json:"icon,omitempty"`
+	Screenshots []string `json:"screenshots"`
+	Readme      string   `json:"readme,omitempty"`
+	Repo        string   `json:"repo,omitempty"`
 }
 
 // Status is what an app's Play button can do.
@@ -173,19 +186,33 @@ func (lib *Library) App(ctx context.Context, id string) (App, error) {
 	return lib.summarize(a, history), nil
 }
 
-// launchHistory is every app's last launch and total play time.
+// launchHistory is what the library knows about every app beyond its own
+// row: its last launch, total play time, and collections.
 type launchHistory struct {
-	last      map[string]store.Session
-	playTimes map[string]time.Duration
+	last        map[string]store.Session
+	playTimes   map[string]time.Duration
+	memberships map[string][]int64
+	collections map[int64]string
 }
 
 func (lib *Library) history(ctx context.Context) (launchHistory, error) {
-	last, err := lib.store.LastSessions(ctx)
-	if err != nil {
-		return launchHistory{}, err
+	var h launchHistory
+	var err error
+	if h.last, err = lib.store.LastSessions(ctx); err != nil {
+		return h, err
 	}
-	playTimes, err := lib.store.PlayTimes(ctx, time.Now())
-	return launchHistory{last: last, playTimes: playTimes}, err
+	if h.playTimes, err = lib.store.PlayTimes(ctx, time.Now()); err != nil {
+		return h, err
+	}
+	if h.memberships, err = lib.store.Memberships(ctx); err != nil {
+		return h, err
+	}
+	collections, err := lib.store.Collections(ctx)
+	h.collections = make(map[int64]string, len(collections))
+	for _, c := range collections {
+		h.collections[c.ID] = c.Name
+	}
+	return h, err
 }
 
 // summarize combines an app's database row, its launch history, and its
@@ -201,6 +228,7 @@ func (lib *Library) summarize(a store.App, h launchHistory) App {
 		LogPath:     last.LogPath,
 		Favorite:    a.Favorite,
 		Collections: []string{},
+		Screenshots: []string{},
 		Source:      Source{Kind: string(a.Current.Source), Label: displayPath(a.Current.SourcePath)},
 		AddedAt:     a.AddedAt.UnixMilli(),
 	}
@@ -212,13 +240,46 @@ func (lib *Library) summarize(a store.App, h launchHistory) App {
 				EndedAt: last.EndedAt.UnixMilli(), StderrTail: last.StderrTail}
 		}
 	}
-	if m, _, _ := manifest.Load(lib.versionDir(a.Current)); m != nil {
+	for _, id := range h.memberships[a.ID] {
+		app.Collections = append(app.Collections, h.collections[id])
+	}
+	if m := lib.installedManifest(a.Current); m != nil {
 		app.Summary = m.App.Summary
 		app.Runtime = string(m.Runtime.Kind)
 		app.Network = string(m.App.Network)
-		app.Collections = append(app.Collections, m.App.Tags...)
+		app.Icon = m.App.Icon
+		app.Screenshots = append(app.Screenshots, m.App.Screenshots...)
+		app.Readme = m.App.Readme
+		app.Repo = m.App.Repo
+		if needsSetup(m) {
+			app.SetupLogPath = lib.latestLog(a.ID, "setup")
+		}
 	}
 	return app
+}
+
+// installedManifest returns an installed version's manifest, or nil if it
+// can't be read.
+func (lib *Library) installedManifest(v store.Version) *manifest.Manifest {
+	dir := lib.versionDir(v)
+	if m, ok := lib.manifests.Load(dir); ok {
+		return m.(*manifest.Manifest)
+	}
+	m, _, _ := manifest.Load(dir)
+	if m != nil {
+		lib.manifests.Store(dir, m)
+	}
+	return m
+}
+
+// latestLog is the newest log of the given kind ("setup" or "launch") for an
+// app. Log names start with their UTC start time, so they sort by age.
+func (lib *Library) latestLog(appID, kind string) string {
+	logs, _ := filepath.Glob(filepath.Join(lib.layout.Logs(appID), "*-"+kind+".log")) // no logs is fine
+	if len(logs) == 0 {
+		return ""
+	}
+	return logs[len(logs)-1]
 }
 
 func (lib *Library) status(a store.App, last store.Session) Status {

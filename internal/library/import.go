@@ -57,9 +57,16 @@ func (lib *Library) Import(ctx context.Context, path string) (ImportResult, erro
 	if err != nil {
 		return result, fmt.Errorf("copying %s into the library: %w", m.App.Name, err)
 	}
+	_, findErr := lib.store.App(ctx, m.App.ID)
+	newApp := errors.Is(findErr, store.ErrNotFound)
 	v, created, err := lib.store.RecordImport(ctx, m.App.Name, v)
 	if err != nil {
 		return result, err
+	}
+	if newApp {
+		if err := lib.seedCollections(ctx, m.App.ID, m.App.Tags); err != nil {
+			return result, err
+		}
 	}
 	if created && v.SetupStatus == store.SetupPending {
 		lib.startSetup(v)

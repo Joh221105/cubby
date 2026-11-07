@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { AppPage } from "./components/AppPage";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AppPage, type AppPageActions } from "./components/AppPage";
+import { CommandPalette } from "./components/CommandPalette";
 import { Home } from "./components/Home";
 import { NoticeBanner, type Notice } from "./components/NoticeBanner";
 import { Sidebar } from "./components/Sidebar";
-import type { LibraryApp } from "./library/types";
+import type { AddAppOutcome, LibraryApp } from "./library/types";
 import { errorMessage, useLibrary, type LoadState } from "./library/useLibrary";
 import { sidebarGroups } from "./library/view";
 import { useNow } from "./useNow";
@@ -17,6 +18,7 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const now = useNow();
   const main = useRef<HTMLElement>(null);
 
@@ -25,32 +27,61 @@ export default function App() {
     main.current?.scrollTo({ top: 0 });
   }, [selectedId]);
 
-  const apps = useMemo(() => (state.kind === "ready" ? state.library.apps : []), [state]);
-  const groups = useMemo(() => sidebarGroups(apps, query), [apps, query]);
+  // ⌘K on macOS, Ctrl+K on Windows.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const library = state.kind === "ready" ? state.library : undefined;
+  const apps = useMemo(() => library?.apps ?? [], [library]);
+  const collections = useMemo(() => library?.collections ?? [], [library]);
+  const groups = useMemo(() => sidebarGroups(apps, collections, query, now), [apps, collections, query, now]);
   const selected = apps.find((app) => app.id === selectedId);
 
-  const play = async (app: LibraryApp) => {
+  /** Runs a library action, showing a notice if it fails. */
+  const attempt = useCallback(async (failure: string, action: () => Promise<void>) => {
+    try {
+      await action();
+    } catch (err) {
+      setNotice({ kind: "error", title: failure, message: errorMessage(err) });
+    }
+  }, []);
+
+  const showOutcome = useCallback((outcome: AddAppOutcome) => {
+    switch (outcome.kind) {
+      case "canceled":
+        return;
+      case "failed":
+        setNotice({ kind: "error", title: "Couldn't add the app", message: outcome.message, diagnostics: outcome.diagnostics });
+        return;
+      case "added":
+        setSelectedId(outcome.app.id);
+        setNotice(
+          outcome.unchanged ? { kind: "info", message: `${outcome.app.name} ${outcome.app.version} is already in your library.` } : null,
+        );
+    }
+  }, []);
+
+  // Folders dropped on the window are imported by the Go side.
+  useEffect(() => client?.onDropImport(showOutcome), [client, showOutcome]);
+
+  const play = (app: LibraryApp) => {
     if (!client) {
       return;
     }
-    const [action, run] =
-      app.status === "running"
-        ? ["stop", () => client.stop(app.id)]
-        : app.status === "setup-failed"
-          ? ["set up", () => client.retrySetup(app.id)]
-          : ["launch", () => client.launch(app.id)];
-    try {
-      await run();
-    } catch (err) {
-      setNotice({ kind: "error", title: `Couldn't ${action} ${app.name}`, message: errorMessage(err) });
-    }
-  };
-
-  const openLog = async (app: LibraryApp) => {
-    try {
-      await client?.openLog(app.id);
-    } catch (err) {
-      setNotice({ kind: "error", title: `Couldn't open ${app.name}'s log`, message: errorMessage(err) });
+    if (app.status === "running") {
+      void attempt(`Couldn't stop ${app.name}`, () => client.stop(app.id));
+    } else if (app.status === "setup-failed") {
+      void attempt(`Couldn't set up ${app.name}`, () => client.retrySetup(app.id));
+    } else {
+      void attempt(`Couldn't launch ${app.name}`, () => client.launch(app.id));
     }
   };
 
@@ -59,25 +90,23 @@ export default function App() {
       return;
     }
     try {
-      const outcome = await client.addApp();
-      switch (outcome.kind) {
-        case "canceled":
-          return;
-        case "failed":
-          setNotice({ kind: "error", title: "Couldn't add the app", message: outcome.message, diagnostics: outcome.diagnostics });
-          return;
-        case "added":
-          setSelectedId(outcome.app.id);
-          setNotice(
-            outcome.unchanged
-              ? { kind: "info", message: `${outcome.app.name} ${outcome.app.version} is already in your library.` }
-              : null,
-          );
-      }
+      showOutcome(await client.addApp());
     } catch (err) {
       setNotice({ kind: "error", title: "Couldn't add the app", message: errorMessage(err) });
     }
   };
+
+  const pageActions: AppPageActions | undefined = client ? {
+    onPlay: play,
+    onOpenLog: (app) => void attempt(`Couldn't open ${app.name}'s log`, () => client.openLog(app.id)),
+    onOpenSetupLog: (app) => void attempt(`Couldn't open ${app.name}'s setup log`, () => client.openSetupLog(app.id)),
+    onToggleFavorite: (app) => void attempt("Couldn't change favorites", () => client.setFavorite(app.id, !app.favorite)),
+    onAddToCollection: (app, name) => void attempt(`Couldn't add ${app.name} to ${name}`, () => client.addToCollection(app.id, name)),
+    onRemoveFromCollection: (app, id) =>
+      void attempt(`Couldn't change ${app.name}'s collections`, () => client.removeFromCollection(app.id, id)),
+    onOpenExternal: (url) => void attempt("Couldn't open the link", () => client.openExternal(url)),
+    loadReadme: client.readme,
+  } : undefined;
 
   return (
     <div className="app">
@@ -90,22 +119,40 @@ export default function App() {
         onSelect={setSelectedId}
         onHome={() => setSelectedId(null)}
         onAddApp={addApp}
+        onRenameCollection={(id, name) => client && void attempt("Couldn't rename the collection", () => client.renameCollection(id, name))}
+        onDeleteCollection={(id) => client && void attempt("Couldn't delete the collection", () => client.deleteCollection(id))}
       />
 
-      <main className="main" ref={main}>
+      {/* Wails delivers folders dropped on this element to the Go side. */}
+      <main className="main" ref={main} data-file-drop-target>
         <div className="main__drag" aria-hidden="true" />
         {notice && <NoticeBanner notice={notice} onDismiss={() => setNotice(null)} />}
-        {state.kind === "ready" &&
-          (selected ? (
-            <AppPage key={selected.id} app={selected} now={now} onPlay={play} onOpenLog={openLog} />
+        {library &&
+          (selected && pageActions ? (
+            <AppPage key={selected.id} app={selected} collections={collections} now={now} actions={pageActions} />
           ) : (
             <Home apps={apps} onOpen={(app) => setSelectedId(app.id)} onPlay={play} onAddApp={addApp} />
           ))}
+        <div className="drop-hint" aria-hidden="true">
+          Drop an app folder to add it
+        </div>
       </main>
 
       <footer className="statusbar">
         <StatusLine state={state} />
+        <span className="statusbar__hint">
+          <kbd>⌘K</kbd> find an app
+        </span>
       </footer>
+
+      {paletteOpen && (
+        <CommandPalette
+          apps={apps}
+          onLaunch={play}
+          onOpen={(app) => setSelectedId(app.id)}
+          onClose={() => setPaletteOpen(false)}
+        />
+      )}
     </div>
   );
 }
@@ -120,12 +167,10 @@ function StatusLine({ state }: { state: LoadState }) {
       const { library } = state;
       const running = library.apps.filter((app) => app.status === "running").length;
       return (
-        <>
-          <span title={library.location}>
-            {library.sample ? "Sample library (browser preview)" : `Library at ${library.location}`}
-          </span>
-          <span>{running > 0 ? `${running} running` : plural(library.apps.length, "app")}</span>
-        </>
+        <span title={library.location}>
+          {library.sample ? "Sample library (browser preview)" : `Library at ${library.location}`} ·{" "}
+          {running > 0 ? `${running} running` : plural(library.apps.length, "app")}
+        </span>
       );
     }
   }

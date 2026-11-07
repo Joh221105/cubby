@@ -8,6 +8,7 @@ import (
 	"log"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
 // assets is the built frontend (frontend/dist), compiled into the binary.
@@ -21,7 +22,7 @@ func main() {
 		Name:        "Cubby",
 		Description: "A launcher for your own local-first apps",
 		Services: []application.Service{
-			application.NewService(library),
+			application.NewServiceWithOptions(library, application.ServiceOptions{Route: appFilesRoute}),
 		},
 		ShouldQuit: library.confirmQuit,
 		Assets: application.AssetOptions{
@@ -32,17 +33,21 @@ func main() {
 		},
 	})
 
-	app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:     "Cubby",
-		Width:     1100,
-		Height:    720,
-		MinWidth:  720,
-		MinHeight: 480,
+	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title:          "Cubby",
+		EnableFileDrop: true, // drop an app folder on the library to add it
+		Width:          1100,
+		Height:         720,
+		MinWidth:       720,
+		MinHeight:      480,
 		Mac: application.MacWindow{
 			InvisibleTitleBarHeight: 48,
 			TitleBar:                application.MacTitleBarHiddenInset,
 		},
 		URL: "/",
+	})
+	window.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {
+		library.importDropped(e.Context().DroppedFiles())
 	})
 
 	if err := app.Run(); err != nil {

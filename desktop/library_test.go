@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,4 +62,41 @@ func startService(t *testing.T) (*LibraryService, string) {
 		}
 	})
 	return &s, root
+}
+
+func TestAppFilesServesOnlyImagesFromAnApp(t *testing.T) {
+	ctx := context.Background()
+	s, _ := startService(t)
+	app := t.TempDir()
+	files := map[string]string{
+		"cubby.toml": "schema = 1\n[app]\nid = \"dev.john.site\"\nname = \"Site\"\nversion = \"1.0.0\"\nicon = \"icon.png\"\n" +
+			"[runtime]\nkind = \"static\"\n[launch]\ntype = \"static-site\"\nroot = \".\"\n",
+		"icon.png":   "png bytes",
+		"index.html": "<script>alert(1)</script>",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(app, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if result := s.importFolder(ctx, app); result.Error != "" {
+		t.Fatal(result.Error)
+	}
+
+	for path, want := range map[string]int{
+		"/dev.john.site/icon.png":        http.StatusOK,
+		"/dev.john.site/index.html":      http.StatusNotFound, // not an image
+		"/dev.john.site/missing.png":     http.StatusNotFound,
+		"/dev.john.other/icon.png":       http.StatusNotFound,
+		"/dev.john.site/../../cubby.png": http.StatusNotFound,
+	} {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != want {
+			t.Errorf("GET %s = %d, want %d", path, rec.Code, want)
+		}
+		if rec.Code == http.StatusOK && (rec.Header().Get("Content-Type") != "image/png" || rec.Body.String() != "png bytes") {
+			t.Errorf("GET %s = %q (%s), want the icon", path, rec.Body.String(), rec.Header().Get("Content-Type"))
+		}
+	}
 }
