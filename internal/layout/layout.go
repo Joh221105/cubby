@@ -51,6 +51,11 @@ func (l Layout) Database() string {
 	return filepath.Join(l.Root, "cubby.db")
 }
 
+// Toolchains holds the Node, Python, and uv installs that apps share.
+func (l Layout) Toolchains() string {
+	return filepath.Join(l.Root, "toolchains")
+}
+
 // App holds every installed version of one app.
 func (l Layout) App(appID string) string {
 	return filepath.Join(l.Root, "apps", appID)

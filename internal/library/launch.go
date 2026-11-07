@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +17,7 @@ import (
 	"github.com/Joh221105/cubby/internal/manifest"
 	"github.com/Joh221105/cubby/internal/proc"
 	"github.com/Joh221105/cubby/internal/staticserve"
+	"github.com/Joh221105/cubby/internal/store"
 )
 
 // Launched describes an app after Launch.
@@ -39,54 +40,82 @@ type runner interface {
 type instance struct {
 	runner
 	url     string
+	logPath string
 	cleanup func() // runs after the app exits, e.g. closing its log file
+
+	// Web servers start out starting, until they answer at readyURL.
+	starting     bool // guarded by Library.mu
+	readyURL     string
+	readyTimeout time.Duration
 }
 
-// Launch starts the app's current version. If it's already running, Launch
-// returns its URL instead of starting a second copy.
+// Launch starts the app's current version and, for a web server, waits until
+// it answers. If the app is already running, Launch returns its URL instead
+// of starting a second copy.
 func (lib *Library) Launch(ctx context.Context, id string) (Launched, error) {
-	launched, err := lib.launch(ctx, id)
-	if err == nil && !launched.AlreadyRunning {
-		lib.notify()
+	inst, launched, err := lib.start(ctx, id)
+	if err != nil || launched.AlreadyRunning {
+		return launched, err
 	}
-	return launched, err
+	lib.notify()
+	if inst.readyURL == "" {
+		return launched, nil
+	}
+
+	if err := waitReady(ctx, inst); err != nil {
+		return Launched{}, errors.Join(fmt.Errorf("launching %s: %w", id, err), inst.Stop())
+	}
+	lib.mu.Lock()
+	inst.starting = false
+	lib.mu.Unlock()
+	lib.notify()
+	return launched, nil
 }
 
-func (lib *Library) launch(ctx context.Context, id string) (Launched, error) {
+// start starts the app and registers it as running.
+func (lib *Library) start(ctx context.Context, id string) (*instance, Launched, error) {
 	lib.mu.Lock()
 	defer lib.mu.Unlock()
 	if inst, ok := lib.running[id]; ok {
-		return Launched{URL: inst.url, AlreadyRunning: true}, nil
+		return inst, Launched{URL: inst.url, AlreadyRunning: true}, nil
 	}
 
 	a, err := lib.store.App(ctx, id)
 	if err != nil {
-		return Launched{}, err
+		return nil, Launched{}, err
 	}
+	switch a.Current.SetupStatus {
+	case store.SetupReady:
+	case store.SetupFailed:
+		return nil, Launched{}, fmt.Errorf("%s's setup failed; retry it, or check its setup log in %s", a.Name, lib.layout.Logs(id))
+	default:
+		return nil, Launched{}, fmt.Errorf("%s is still being set up", a.Name)
+	}
+
 	dir := lib.versionDir(a.Current)
 	m, _, err := manifest.Load(dir)
 	if err != nil {
-		return Launched{}, err
+		return nil, Launched{}, err
 	}
 	if m == nil {
-		return Launched{}, fmt.Errorf("the installed copy of %s has an invalid cubby.toml; import it again", a.Name)
+		return nil, Launched{}, fmt.Errorf("the installed copy of %s has an invalid cubby.toml; import it again", a.Name)
 	}
 	platform := manifest.CurrentPlatform()
 	target, ok := m.LaunchFor(platform)
 	if !ok {
-		return Launched{}, fmt.Errorf("%s doesn't run on %s", m.App.Name, platform.Label())
+		return nil, Launched{}, fmt.Errorf("%s doesn't run on %s", m.App.Name, platform.Label())
 	}
 
-	inst, err := lib.start(dir, m, target)
+	inst, err := lib.startTarget(ctx, dir, m, target)
 	if err != nil {
-		return Launched{}, fmt.Errorf("launching %s: %w", m.App.Name, err)
+		return nil, Launched{}, fmt.Errorf("launching %s: %w", m.App.Name, err)
 	}
 	lib.running[id] = inst
 	go lib.watch(id, inst)
-	return Launched{URL: inst.url}, nil
+	return inst, Launched{URL: inst.url}, nil
 }
 
-func (lib *Library) start(dir string, m *manifest.Manifest, target manifest.Launch) (*instance, error) {
+func (lib *Library) startTarget(ctx context.Context, dir string, m *manifest.Manifest, target manifest.Launch) (*instance, error) {
 	switch target.Type {
 	case manifest.LaunchStaticSite:
 		srv, err := staticserve.Start(filepath.Join(dir, filepath.FromSlash(target.Root)), 0)
@@ -94,68 +123,86 @@ func (lib *Library) start(dir string, m *manifest.Manifest, target manifest.Laun
 			return nil, err
 		}
 		return &instance{runner: srv, url: srv.URL(), cleanup: func() {}}, nil
-	case manifest.LaunchWindow:
-		if m.Runtime.Kind == manifest.RuntimeNative {
-			return lib.startNative(dir, m, target)
+	case manifest.LaunchWindow, manifest.LaunchWebServer:
+		return lib.startProcess(ctx, dir, m, target)
+	}
+	return nil, fmt.Errorf("%s apps can't be launched yet", target.Type)
+}
+
+// startProcess runs the app's command in its own process group, with its
+// toolchains and Cubby's variables in its environment and its output going
+// to a new log file.
+func (lib *Library) startProcess(ctx context.Context, dir string, m *manifest.Manifest, target manifest.Launch) (*instance, error) {
+	port := target.Port
+	if port == 0 {
+		var err error
+		if port, err = freePort(); err != nil {
+			return nil, err
 		}
 	}
-	return nil, fmt.Errorf("%s %s apps can't be launched yet", m.Runtime.Kind, target.Type)
-}
-
-// startNative runs a native app's executable in its own process group, with
-// its output going to a new log file.
-func (lib *Library) startNative(dir string, m *manifest.Manifest, target manifest.Launch) (*instance, error) {
-	exe, err := executable(dir, target.Run)
+	tools, err := lib.toolchains(ctx, m, io.Discard) // installed during setup, so no downloads here
 	if err != nil {
 		return nil, err
 	}
-	env, err := lib.launchEnv(m.App.ID)
+	env, values, err := lib.environment(m, dir, target, tools, port)
 	if err != nil {
 		return nil, err
 	}
-	logFile, err := lib.newLog(m.App.ID)
+	cmd, err := adapterFor(m.Runtime.Kind).command(dir, target.Run, values)
 	if err != nil {
 		return nil, err
 	}
-
-	cmd := exec.Command(exe)
+	log, err := lib.newLog(m.App.ID, "launch")
+	if err != nil {
+		return nil, err
+	}
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
+	cmd.Env = env
+	cmd.Stdout = log
+	cmd.Stderr = log
 	group, err := proc.Start(cmd)
 	if err != nil {
-		return nil, errors.Join(err, logFile.Close())
+		return nil, errors.Join(err, log.Close())
 	}
-	return &instance{runner: group, cleanup: func() { _ = logFile.Close() }}, nil // the app has exited; nothing else will write to it
+
+	inst := &instance{runner: group, logPath: log.Name(), cleanup: func() { _ = log.Close() }} // the app has exited; nothing else writes to it
+	if target.Type == manifest.LaunchWebServer {
+		// localhost rather than 127.0.0.1: some servers only listen on ::1.
+		inst.url = fmt.Sprintf("http://localhost:%d/", port)
+		inst.readyURL = fmt.Sprintf("http://localhost:%d%s", port, target.Ready.HTTP)
+		inst.readyTimeout = target.Ready.Timeout
+		inst.starting = true
+	}
+	return inst, nil
 }
 
-// launchEnv is the environment Cubby gives every app on top of its own:
-// its ID, a data folder that survives updates, and a free port.
-func (lib *Library) launchEnv(appID string) ([]string, error) {
-	dataDir := lib.layout.Data(appID)
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
-		return nil, err
+// waitReady polls a web server until it answers at all (any HTTP status
+// means it's up), it exits, or its ready timeout passes.
+func waitReady(ctx context.Context, inst *instance) error {
+	client := &http.Client{Timeout: 2 * time.Second}
+	deadline := time.NewTimer(inst.readyTimeout)
+	defer deadline.Stop()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, inst.readyURL, nil)
+		if err != nil {
+			return err
+		}
+		if resp, err := client.Do(req); err == nil {
+			return resp.Body.Close()
+		}
+		select {
+		case <-inst.Done():
+			return fmt.Errorf("it exited before it was ready; its log is at %s", inst.logPath)
+		case <-deadline.C:
+			return fmt.Errorf("it didn't answer at %s within %s. If it ignores $CUBBY_PORT, pass the port with "+
+				"[launch].env or set a fixed `port`. Its log is at %s", inst.readyURL, inst.readyTimeout, inst.logPath)
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
 	}
-	port, err := freePort()
-	if err != nil {
-		return nil, err
-	}
-	return []string{
-		"CUBBY_APP_ID=" + appID,
-		"CUBBY_DATA_DIR=" + dataDir,
-		"CUBBY_PORT=" + strconv.Itoa(port),
-	}, nil
-}
-
-// newLog creates the log file for one launch, named by its start time.
-func (lib *Library) newLog(appID string) (*os.File, error) {
-	dir := lib.layout.Logs(appID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	name := time.Now().UTC().Format("20060102T150405.000Z") + "-launch.log"
-	return os.Create(filepath.Join(dir, name))
 }
 
 // watch waits for an app to exit, however it exits, and updates the library.

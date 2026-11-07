@@ -57,9 +57,12 @@ func (lib *Library) Import(ctx context.Context, path string) (ImportResult, erro
 	if err != nil {
 		return result, fmt.Errorf("copying %s into the library: %w", m.App.Name, err)
 	}
-	_, created, err := lib.store.RecordImport(ctx, m.App.Name, v)
+	v, created, err := lib.store.RecordImport(ctx, m.App.Name, v)
 	if err != nil {
 		return result, err
+	}
+	if created && v.SetupStatus == store.SetupPending {
+		lib.startSetup(v)
 	}
 
 	app, err := lib.app(ctx, m.App.ID)
@@ -101,7 +104,10 @@ func (lib *Library) install(src string, m *manifest.Manifest) (store.Version, er
 		Source:      store.SourceFolder,
 		SourcePath:  src,
 		ImportedAt:  time.Now(),
-		SetupStatus: store.SetupReady, // apps Cubby supports so far have no setup step
+		SetupStatus: store.SetupReady,
+	}
+	if needsSetup(m) {
+		v.SetupStatus = store.SetupPending
 	}
 	switch _, err := os.Stat(lib.versionDir(v)); {
 	case errors.Is(err, fs.ErrNotExist):
@@ -114,17 +120,12 @@ func (lib *Library) install(src string, m *manifest.Manifest) (store.Version, er
 	}
 }
 
-// supported reports apps Cubby can't run yet. Python and Node apps need the
-// managed runtimes coming in milestone M2, and web servers and CLI apps need
-// the supervision coming in M3.
+// supported reports apps Cubby can't run yet: CLI apps need a terminal
+// window to run in, which Cubby doesn't open yet.
 func supported(m *manifest.Manifest) error {
-	switch m.Runtime.Kind {
-	case manifest.RuntimePython, manifest.RuntimeNode:
-		return fmt.Errorf("%s apps can't be added yet: Cubby doesn't manage %s runtimes yet", m.Runtime.Kind, m.Runtime.Kind)
-	}
 	for _, p := range manifest.Platforms {
-		if l, ok := m.LaunchFor(p); ok && l.Type != manifest.LaunchStaticSite && l.Type != manifest.LaunchWindow {
-			return fmt.Errorf("%s apps can't be added yet: Cubby can only launch static sites and window apps so far", l.Type)
+		if l, ok := m.LaunchFor(p); ok && l.Type == manifest.LaunchCLI {
+			return fmt.Errorf("cli apps can't be added yet: Cubby doesn't open a terminal for them yet")
 		}
 	}
 	return nil

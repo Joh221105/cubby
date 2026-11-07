@@ -1,0 +1,22 @@
+# A Node web server that reads its own variable names (like backprop).
+schema = 1
+
+[app]
+id = "dev.john.backprop"
+name = "Backprop"
+version = "0.1.0"
+
+[runtime]
+kind = "node"
+version = "24"
+
+[setup]
+run = "npm ci && npm run build"
+
+[launch]
+type = "web-server"
+run = "node src/server/main.ts"
+env = { PORT = "$CUBBY_PORT", BACKPROP_DATA_DIR = "${CUBBY_DATA_DIR}" }
+
+[launch.windows]
+env = { NODE_OPTIONS = "--no-warnings" }

@@ -74,6 +74,11 @@ export enum Status {
      * App states.
      */
     StatusReady = "ready",
+
+    /**
+     * launched, waiting for it to answer
+     */
+    StatusStarting = "starting",
     StatusRunning = "running",
     StatusInstalling = "installing",
     StatusSetupFailed = "setup-failed",

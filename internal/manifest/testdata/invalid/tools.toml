@@ -1,0 +1,19 @@
+schema = 1
+
+[app]
+id = "dev.john.tools"
+name = "Tools"
+version = "1.0.0"
+
+[runtime]
+kind = "python"
+version = "3.12"
+
+[runtime.tools]
+python = "3.13"   # want error: python is already the app's runtime
+nodejs = "20"     # want error: `runtime.tools.nodejs` must be one of
+node = "v20"      # want error: isn't a valid node version
+
+[launch]
+type = "cli"
+run = "python main.py"

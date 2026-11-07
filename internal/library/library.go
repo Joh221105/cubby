@@ -14,16 +14,25 @@ import (
 	"github.com/Joh221105/cubby/internal/layout"
 	"github.com/Joh221105/cubby/internal/manifest"
 	"github.com/Joh221105/cubby/internal/store"
+	"github.com/Joh221105/cubby/internal/toolchain"
 )
 
 // Library is an open library. It is safe for concurrent use.
 type Library struct {
 	layout   layout.Layout
 	store    *store.Store
+	tools    *toolchain.Manager
 	onChange func()
 
-	mu      sync.Mutex
-	running map[string]*instance // by app ID
+	// Background setups run under bg, which Close cancels before waiting
+	// for them through setups.
+	bg     context.Context
+	cancel context.CancelFunc
+	setups sync.WaitGroup
+
+	mu        sync.Mutex
+	running   map[string]*instance // by app ID
+	settingUp map[int64]bool       // version IDs whose setup is running
 }
 
 // Open opens the library in l, creating it if needed. onChange, if not nil,
@@ -34,16 +43,26 @@ func Open(ctx context.Context, l layout.Layout, onChange func()) (*Library, erro
 	if err != nil {
 		return nil, err
 	}
+	if err := db.FailInterruptedSetups(ctx); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	bg, cancel := context.WithCancel(context.Background())
 	return &Library{
-		layout:   l,
-		store:    db,
-		onChange: onChange,
-		running:  make(map[string]*instance),
+		layout:    l,
+		store:     db,
+		tools:     toolchain.New(l.Toolchains()),
+		onChange:  onChange,
+		bg:        bg,
+		cancel:    cancel,
+		running:   make(map[string]*instance),
+		settingUp: make(map[int64]bool),
 	}, nil
 }
 
-// Close stops every running app and closes the library.
+// Close stops every running app and any setup in progress, and closes the
+// library.
 func (lib *Library) Close() error {
+	lib.cancel()
 	lib.mu.Lock()
 	running := make([]*instance, 0, len(lib.running))
 	for _, inst := range lib.running {
@@ -55,6 +74,7 @@ func (lib *Library) Close() error {
 	for _, inst := range running {
 		errs = append(errs, inst.Stop())
 	}
+	lib.setups.Wait()
 	return errors.Join(append(errs, lib.store.Close())...)
 }
 
@@ -93,6 +113,7 @@ type Status string
 // App states.
 const (
 	StatusReady       Status = "ready"
+	StatusStarting    Status = "starting" // launched, waiting for it to answer
 	StatusRunning     Status = "running"
 	StatusInstalling  Status = "installing"
 	StatusSetupFailed Status = "setup-failed"
@@ -148,9 +169,12 @@ func (lib *Library) summarize(a store.App) App {
 
 func (lib *Library) status(a store.App) Status {
 	lib.mu.Lock()
-	_, running := lib.running[a.ID]
+	inst, running := lib.running[a.ID]
+	starting := running && inst.starting
 	lib.mu.Unlock()
 	switch {
+	case starting:
+		return StatusStarting
 	case running:
 		return StatusRunning
 	case a.Current.SetupStatus == store.SetupFailed:

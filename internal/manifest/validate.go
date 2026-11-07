@@ -148,6 +148,9 @@ func (v *validator) runtime(t *table) Runtime {
 		r.Kind = enum(v, "runtime.kind", kind, RuntimeNative, RuntimeStatic, RuntimePython, RuntimeNode)
 	}
 	version, hasVersion := t.str("version")
+	if tools := t.sub("tools"); tools != nil {
+		r.Tools = v.tools(tools, r.Kind)
+	}
 	t.finish()
 
 	switch r.Kind {
@@ -165,6 +168,34 @@ func (v *validator) runtime(t *table) Runtime {
 		}
 	}
 	return r
+}
+
+// tools reads [runtime].tools: extra toolchains by version.
+func (v *validator) tools(t *table, kind RuntimeKind) map[RuntimeKind]string {
+	if kind == RuntimeStatic {
+		v.fail(t.path, "static apps have no setup or launch command, so they can't use `runtime.tools`",
+			`remove it, or use kind = "node" if the app needs a build step`)
+	}
+	tools := make(map[RuntimeKind]string, len(t.values))
+	for name := range t.values {
+		key := t.keyPath(name)
+		version, ok := t.str(name)
+		if !ok {
+			continue // wrong type, already reported
+		}
+		tool := enum(v, key, name, RuntimePython, RuntimeNode)
+		switch {
+		case tool == "":
+			// Unknown toolchain, already reported.
+		case tool == kind:
+			v.fail(key, fmt.Sprintf("%s is already the app's runtime", tool), "remove it; set the version with `runtime.version`")
+		case !versionPattern(tool).MatchString(version):
+			v.fail(key, fmt.Sprintf("`%s` %q isn't a valid %s version", key, version, tool), versionExample(tool))
+		default:
+			tools[tool] = version
+		}
+	}
+	return tools
 }
 
 func versionPattern(kind RuntimeKind) *regexp.Regexp {
@@ -199,6 +230,7 @@ func (v *validator) setup(t *table, kind RuntimeKind) Setup {
 		if strings.TrimSpace(run) == "" {
 			v.fail("setup.run", "`setup.run` must not be empty", "remove it, or set the command to run")
 		}
+		v.checkVars("setup.run", run)
 	}
 	if requirements, ok := t.str("requirements"); ok {
 		s.Requirements = requirements

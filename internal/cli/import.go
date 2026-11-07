@@ -50,10 +50,42 @@ and the previous version is kept.`,
 			app := result.App
 			if result.Unchanged {
 				_, err = fmt.Fprintf(out, "%s %s is already in your library, unchanged\n", app.Name, app.Version)
-			} else {
-				_, err = fmt.Fprintf(out, "Imported %s %s (%s)\n", app.Name, app.Version, app.ID)
+				return err
 			}
-			return err
+			if _, err := fmt.Fprintf(out, "Imported %s %s (%s)\n", app.Name, app.Version, app.ID); err != nil {
+				return err
+			}
+			if app.Status != library.StatusInstalling {
+				return nil
+			}
+			return waitForSetup(cmd, lib, app.ID)
 		},
 	}
+}
+
+// waitForSetup waits for an imported app's setup, which downloads toolchains
+// and installs dependencies, and reports how it went.
+func waitForSetup(cmd *cobra.Command, lib *library.Library, id string) error {
+	out := cmd.OutOrStdout()
+	logs := lib.Logs(id)
+	if _, err := fmt.Fprintf(out, "Setting up (this can take a few minutes the first time; log in %s)\n", logs); err != nil {
+		return err
+	}
+	lib.WaitForSetups()
+	apps, err := lib.Apps(cmd.Context())
+	if err != nil {
+		return err
+	}
+	for _, app := range apps {
+		if app.ID != id {
+			continue
+		}
+		if app.Status == library.StatusSetupFailed {
+			_, err := fmt.Fprintf(out, "Setup failed; see the newest log in %s\n", logs)
+			return errors.Join(err, errReported)
+		}
+		_, err := fmt.Fprintln(out, "Ready")
+		return err
+	}
+	return nil
 }

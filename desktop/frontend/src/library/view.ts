@@ -75,6 +75,7 @@ export function pressPlay(app: LibraryApp, now: number): LibraryApp {
     case "setup-failed":
       return { ...app, status: "installing" };
     case "installing":
+    case "starting":
       return app;
   }
 }
@@ -124,6 +125,7 @@ export const runtimeLabels: Record<RuntimeKind, string> = {
 export const statusLabels: Record<AppStatus, string> = {
   ready: "Ready",
   installing: "Installing",
+  starting: "Starting",
   running: "Running",
   "setup-failed": "Setup failed",
 };

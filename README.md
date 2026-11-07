@@ -2,16 +2,18 @@
 
 A desktop launcher for macOS and Windows that turns scattered personal projects into one game-library-style app library. Each app describes itself in a small `cubby.toml`; Cubby validates it, will provision its runtime (Python, Node, or none), and launches, tracks, and stops it with one click. Apps can be shared privately, through a private GitHub repo or a single `.cubby` file, without hosting anything.
 
-**Status:** milestone M1 (First launches). Static sites and native apps can be imported, launched, and stopped from the desktop app; managed Python and Node runtimes arrive in M2. See [`Cubby.md`](Cubby.md) for the full spec and roadmap, and [`DECISIONS.md`](DECISIONS.md) for why things are built the way they are.
+**Status:** milestone M2 (Managed runtimes). Static sites, native apps, and Python and Node web apps can be imported, set up, launched, and stopped. Cubby downloads the Node and Python each app asks for and never uses what's installed on the machine. See [`Cubby.md`](Cubby.md) for the full spec and roadmap, and [`DECISIONS.md`](DECISIONS.md) for why things are built the way they are.
 
 ## Layout
 
 ```text
 cmd/cubby/         the `cubby` CLI
 internal/
-  library/         the core: import, list, launch, stop
+  library/         the core: import, set up, list, launch, stop
   manifest/        cubby.toml schema v1: parser and validator
+  scaffold/        drafts a cubby.toml for an existing project (`cubby init`)
   snapshot/        copies an app into the library and hashes it
+  toolchain/       downloads and caches Node, uv, and Python
   proc/            process groups (macOS) and Job Objects (Windows)
   staticserve/     the built-in server for static-site apps
   store/           SQLite library database and migrations
@@ -60,6 +62,14 @@ go run ./cmd/cubby import examples/textbook   # copies it into your library
 cd desktop && wails3 dev                       # then press Play
 ```
 
+To add one of your own projects:
+
+```sh
+cubby init ~/dev/myapp       # drafts a commented cubby.toml from the project's files
+cubby validate ~/dev/myapp   # check it
+cubby import ~/dev/myapp     # copy it in and set it up (downloads its Node or Python)
+```
+
 ## Development
 
 Requires Go 1.27+, Node 24+, and the Wails CLI (`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0`).
@@ -67,6 +77,7 @@ Requires Go 1.27+, Node 24+, and the Wails CLI (`go install github.com/wailsapp/
 ```sh
 # Go: tests, lint, CLI
 go test ./cmd/... ./internal/... ./desktop
+CUBBY_NETWORK_TESTS=1 go test -run Real ./internal/...   # downloads real Node, uv, and Python
 golangci-lint run
 go run ./cmd/cubby validate path/to/app
 

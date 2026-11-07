@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -37,5 +39,22 @@ func TestImportWithoutAManifest(t *testing.T) {
 	code, _, stderr := run(t, "import", t.TempDir())
 	if code != 1 || !strings.Contains(stderr, "no cubby.toml found at") {
 		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+}
+
+func TestInitWritesAValidManifestOnce(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<h1>hi</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := run(t, "init", dir)
+	if code != 0 || !strings.Contains(stdout, "Wrote ") {
+		t.Fatalf("init: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if code, stdout, _ := run(t, "validate", dir); code != 0 {
+		t.Errorf("the written manifest doesn't validate:\n%s", stdout)
+	}
+	if code, _, stderr := run(t, "init", dir); code != 1 || !strings.Contains(stderr, "already exists") {
+		t.Errorf("second init: exit %d, stderr %q; want a refusal to overwrite", code, stderr)
 	}
 }

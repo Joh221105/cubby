@@ -30,6 +30,10 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 | D-020 | `cubby init` writes a commented `cubby.toml`, filled in from the project | Accepted | 2026-11-07 |
 | D-021 | `[launch.env]` maps Cubby's variables to an app's own names | Accepted | 2026-11-07 |
 | D-022 | An app can ask for extra toolchains next to its main runtime | Accepted | 2026-11-07 |
+| D-023 | Toolchains: Node from nodejs.org with checksums, Python through a pinned uv, `uv pip install` for dependencies | Proposed | 2026-11-07 |
+| D-024 | Setup runs in the background with a log; interrupted setups show as failed; the CLI waits | Proposed | 2026-11-07 |
+| D-025 | Web-server launching and readiness pulled forward from M3 | Proposed | 2026-11-07 |
+| D-026 | One small adapter per runtime kind | Proposed | 2026-11-07 |
 
 ## Template
 
@@ -267,3 +271,43 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 - **John's reasons:** Chose the recommendation.
 - **Drafted by Claude, confirm:** Mixed stacks (a Python API with a Vite frontend) are common in exactly the kind of app Cubby is for, and committing build output to repos is easy to forget.
 - **Revisit if:** An app needs two full environments (a venv and an npm project both used at runtime), which `tools` doesn't model.
+
+## D-023: Toolchains: Node from nodejs.org with checksums, Python through a pinned uv, `uv pip install` for dependencies
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** Cubby must never use the Node or Python already on a machine, and a fresh machine must be able to run every app after one online setup.
+- **Options considered:** Node from nodejs.org, a version manager, or a package manager. uv bundled in the installer or downloaded on first use. `uv pip sync` (the spec's wording), `uv sync`, or `uv pip install`.
+- **Decision:** Node is the newest stable release of the requested major version from nodejs.org, verified against its `SHASUMS256.txt` before it's unpacked, and kept in `toolchains/node/<version>`. uv is pinned (0.13.7), downloaded once from its GitHub release with its checksum, and run with `UV_PYTHON_PREFERENCE=only-managed` and `UV_NO_CONFIG=1`, so it only ever uses Pythons it installed into `toolchains/python`. Dependencies go in with `uv pip install -r` for both `requirements.txt` and `pyproject.toml`. Archives are unpacked into a staging folder and refused if an entry would land outside it. Installed toolchains are reused offline.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** `uv pip sync` installs exactly the listed packages without their dependencies, so the unpinned `requirements.txt` files that small apps have (BigO's included) would break. Downloading uv on first use keeps the installer small until packaging (M6). The checksum lists come from the same server as the downloads, so they catch corruption but not a compromised server; signature checks are a later hardening step.
+- **Revisit if:** Packaging in M6 makes bundling uv easy, or apps need lockfile-exact installs (then use `uv sync` with `uv.lock` when present).
+
+## D-024: Setup runs in the background with a log; interrupted setups show as failed; the CLI waits
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** Setup can take minutes (toolchain downloads, `npm ci`, builds) and can fail.
+- **Options considered:** Set up during import and block the UI; set up in the background with states.
+- **Decision:** Import records the version as pending and starts setup in the background: toolchains, then the runtime's own environment (D-026), then `[setup].run` through the shell in its own process group. Everything goes to `logs/<app>/<time>-setup.log`. The app shows Installing, then Ready or Setup failed with a Retry button. A setup cut off by quitting Cubby shows as failed on the next start. `cubby import` waits for setup and reports the result, since its process would otherwise end mid-setup. `[launch].env` applies to setup too, so build steps see the same settings.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** The library stays usable while an app installs, and a failure always leaves a log behind. Running setup in a process group means canceling it can't leave stray `npm` processes.
+- **Revisit if:** Setups need to resume rather than restart after an interruption (e.g. very large downloads).
+
+## D-025: Web-server launching and readiness pulled forward from M3
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** BigO and backprop, the first real apps for M2, are both local web servers, which the spec puts in M3.
+- **Options considered:** Finish M2 with only static and window apps; bring the basic web-server path forward.
+- **Decision:** Web servers launch through the shell with a free `$CUBBY_PORT` (or the manifest's fixed `port`). The app shows Starting until `ready.http` answers with any HTTP response, then Running, and the desktop app opens the browser. If it exits first or doesn't answer within `ready.timeout_secs`, Cubby stops it and the error names the likely fix (`env` or `port`) and the log file. Readiness uses `localhost` because some servers only listen on IPv6. Graceful stop, crash detection with an stderr tail, session rows, and proper port reservation stay in M3.
+- **John's reasons:** Not stated yet; follows from choosing BigO and backprop as the M2 targets.
+- **Drafted by Claude, confirm:** It made M2's done-when testable on real apps. Any HTTP status counts as ready because a server that answers 404 at `/` is still up.
+- **Revisit if:** An app needs a readiness check other than HTTP (a socket or a file), which M3 can add.
+
+## D-026: One small adapter per runtime kind
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** The spec calls for a runtime adapter interface so that adding a runtime is one new module. Python, Node, native, and static apps differ in how their environment is built and how they start.
+- **Options considered:** `if kind == ...` checks in setup and launch; one adapter per kind.
+- **Decision:** `runtimeAdapter` has three methods: `prepare` (build the version's own environment during setup, such as Python's venv), `env` (PATH entries and variables it adds), and `command` (how a launch target starts: the shell, or a native executable directly). Toolchains are provisioned the same way for every kind, outside the adapters.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** Setup and launch read the same for every kind, and the Python-specific code lives in one place. Toolchains stay outside adapters because `tools` lets any kind use any toolchain.
+- **Revisit if:** A runtime needs hooks at other points, such as cleanup on uninstall in M6.

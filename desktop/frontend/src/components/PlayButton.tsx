@@ -34,6 +34,8 @@ function actionFor(app: LibraryApp): { label: string; kind: string; disabled: bo
       return { label: "Stop", kind: "stop", disabled: false };
     case "installing":
       return { label: "Installing…", kind: "busy", disabled: true };
+    case "starting":
+      return { label: "Starting…", kind: "busy", disabled: true };
     case "setup-failed":
       return { label: "Retry setup", kind: "retry", disabled: false };
   }

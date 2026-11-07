@@ -34,6 +34,7 @@ export function sampleClient(now: number): LibraryClient {
     }),
     launch: press,
     stop: press,
+    retrySetup: press,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

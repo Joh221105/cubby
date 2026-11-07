@@ -42,6 +42,13 @@ export function Launch(id: string): $CancellablePromise<void> {
 }
 
 /**
+ * RetrySetup runs an app's setup again after it failed.
+ */
+export function RetrySetup(id: string): $CancellablePromise<void> {
+    return $Call.ByID(252966273, id);
+}
+
+/**
  * Status returns where the library lives and its database schema version.
  */
 export function Status(): $CancellablePromise<$models.Status> {

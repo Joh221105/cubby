@@ -85,3 +85,22 @@ func openStore(t *testing.T) *Store {
 	t.Cleanup(func() { closeOrFail(t, s.db) })
 	return s
 }
+
+func TestSetupStatus(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	v, _, err := s.RecordImport(ctx, "Serve", Version{AppID: "dev.john.serve", Version: "1.0.0", ContentHash: "h",
+		Source: SourceFolder, SourcePath: "/src", ImportedAt: time.Now(), SetupStatus: SetupPending})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSetupStatus(ctx, v.ID, SetupInstalling); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FailInterruptedSetups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if app, err := s.App(ctx, "dev.john.serve"); err != nil || app.Current.SetupStatus != SetupFailed {
+		t.Errorf("status after an interrupted setup = %q, %v; want failed", app.Current.SetupStatus, err)
+	}
+}

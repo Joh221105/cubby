@@ -1,0 +1,15 @@
+schema = 1
+
+[app]
+id = "dev.john.site"
+name = "Site"
+version = "1.0.0"
+
+[runtime]
+kind = "static"
+tools = { node = "20" }  # want error: static apps have no setup or launch command
+
+[launch]
+type = "static-site"
+root = "."
+env = { MODE = "prod" }  # want error: Cubby serves static-site apps itself, so `env` isn't used

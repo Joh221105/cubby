@@ -119,6 +119,11 @@ func (s *LibraryService) Launch(ctx context.Context, id string) error {
 	return nil
 }
 
+// RetrySetup runs an app's setup again after it failed.
+func (s *LibraryService) RetrySetup(ctx context.Context, id string) error {
+	return s.lib.RetrySetup(ctx, id)
+}
+
 // Stop stops an app and everything it started.
 func (s *LibraryService) Stop(id string) error {
 	return s.lib.Stop(id)

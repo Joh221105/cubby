@@ -2,6 +2,8 @@ package manifest
 
 import (
 	"fmt"
+	"maps"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -29,11 +31,12 @@ type launchSpec struct {
 	ready field[Ready]
 	open  field[OpenMode]
 	port  field[int]
+	env   field[map[string]string]
 }
 
 func (s launchSpec) isEmpty() bool {
 	return !s.typ.isSet() && !s.run.isSet() && !s.root.isSet() &&
-		!s.ready.isSet() && !s.open.isSet() && !s.port.isSet()
+		!s.ready.isSet() && !s.open.isSet() && !s.port.isSet() && !s.env.isSet()
 }
 
 // mergeFrom applies a platform override field by field.
@@ -44,6 +47,15 @@ func (s *launchSpec) mergeFrom(o launchSpec) {
 	s.ready.mergeFrom(o.ready)
 	s.open.mergeFrom(o.open)
 	s.port.mergeFrom(o.port)
+	// env merges by variable, so a platform can add or change one variable.
+	if o.env.isSet() {
+		merged := maps.Clone(s.env.value)
+		if merged == nil {
+			merged = make(map[string]string, len(o.env.value))
+		}
+		maps.Copy(merged, o.env.value)
+		s.env = field[map[string]string]{merged, o.env.key}
+	}
 }
 
 // launch resolves [launch] and its platform overrides into one launch target
@@ -52,11 +64,11 @@ func (v *validator) launch(t *table, rt Runtime, setup Setup) map[Platform]Launc
 	if t == nil {
 		return nil
 	}
-	base := v.readLaunch(t)
+	base := v.readLaunch(t, rt)
 	overrides := make(map[Platform]launchSpec)
 	for _, p := range Platforms {
 		if sub := t.sub(string(p)); sub != nil {
-			overrides[p] = v.readLaunch(sub)
+			overrides[p] = v.readLaunch(sub, rt)
 			sub.finish()
 		}
 	}
@@ -95,7 +107,7 @@ func (v *validator) launch(t *table, rt Runtime, setup Setup) map[Platform]Launc
 
 // readLaunch reads one launch table and checks each value on its own. Rules
 // that depend on the launch type are checked later, per platform.
-func (v *validator) readLaunch(t *table) launchSpec {
+func (v *validator) readLaunch(t *table, rt Runtime) launchSpec {
 	var s launchSpec
 	if typ, ok := t.str("type"); ok {
 		key := t.keyPath("type")
@@ -105,6 +117,9 @@ func (v *validator) readLaunch(t *table) launchSpec {
 		key := t.keyPath("run")
 		if strings.TrimSpace(run) == "" {
 			v.fail(key, fmt.Sprintf("`%s` must not be empty", key), "set the command that starts the app")
+		}
+		if rt.Kind != RuntimeNative {
+			v.checkVars(key, run)
 		}
 		s.run = field[string]{run, key}
 	}
@@ -128,7 +143,36 @@ func (v *validator) readLaunch(t *table) launchSpec {
 		}
 		s.port = field[int]{port, key}
 	}
+	if env := t.sub("env"); env != nil {
+		s.env = field[map[string]string]{v.readEnv(env), env.path}
+	}
 	return s
+}
+
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// readEnv reads an env table. Cubby owns CUBBY_* and PATH, so apps can't set
+// them.
+func (v *validator) readEnv(t *table) map[string]string {
+	env := make(map[string]string, len(t.values))
+	for name := range t.values {
+		key := t.keyPath(name)
+		value, ok := t.str(name)
+		switch {
+		case !ok:
+			// Wrong type, already reported.
+		case !envName.MatchString(name):
+			v.fail(key, fmt.Sprintf("%q isn't a valid environment variable name", name),
+				"use letters, digits, and underscores, starting with a letter or underscore")
+		case strings.HasPrefix(strings.ToUpper(name), "CUBBY_"), strings.EqualFold(name, "PATH"):
+			v.fail(key, fmt.Sprintf("Cubby sets %s itself, so `%s` can't change it", name, t.path),
+				"remove it; refer to it in other values as $"+name)
+		default:
+			v.checkVars(key, value)
+			env[name] = value
+		}
+	}
+	return env
 }
 
 func (v *validator) readReady(t *table) Ready {
@@ -170,6 +214,7 @@ func (v *validator) resolveLaunch(s launchSpec, rt Runtime, setup Setup, at laun
 		Root: s.root.value,
 		Open: s.open.value,
 		Port: s.port.value,
+		Env:  s.env.value,
 	}
 	if !s.typ.isSet() {
 		v.fail(at.key, "missing `launch.type`"+at.where, `add type = "window", "web-server", "static-site", or "cli"`)
@@ -192,6 +237,7 @@ func (v *validator) resolveLaunch(s launchSpec, rt Runtime, setup Setup, at laun
 		}
 		forbid(v, s.run, "Cubby serves static-site apps itself, so `run` isn't used", "remove it")
 		forbid(v, s.port, "Cubby serves static-site apps itself on CUBBY_PORT, so `port` isn't used", "remove it")
+		forbid(v, s.env, "Cubby serves static-site apps itself, so `env` isn't used", "remove it")
 	} else {
 		if !s.run.isSet() {
 			v.fail(at.key, fmt.Sprintf("%s apps need `run`%s", l.Type, at.where), `add the command that starts the app, e.g. run = "python main.py"`)

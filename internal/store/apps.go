@@ -101,6 +101,20 @@ func (s *Store) RecordImport(ctx context.Context, name string, v Version) (Versi
 	return v, created, tx.Commit()
 }
 
+// SetSetupStatus records how far a version's setup has got.
+func (s *Store) SetSetupStatus(ctx context.Context, versionID int64, status SetupStatus) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE versions SET setup_status = ? WHERE id = ?`, status, versionID)
+	return err
+}
+
+// FailInterruptedSetups marks setups that were running when Cubby last quit
+// as failed, so they show a Retry button instead of installing forever.
+func (s *Store) FailInterruptedSetups(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE versions SET setup_status = ? WHERE setup_status IN (?, ?)`,
+		SetupFailed, SetupPending, SetupInstalling)
+	return err
+}
+
 // Apps returns every app that has a current version, by name.
 func (s *Store) Apps(ctx context.Context) ([]App, error) {
 	rows, err := s.db.QueryContext(ctx, appQuery+` ORDER BY a.name COLLATE NOCASE`)

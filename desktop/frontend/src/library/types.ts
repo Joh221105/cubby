@@ -3,7 +3,7 @@
 
 export type RuntimeKind = "native" | "static" | "python" | "node";
 
-export type AppStatus = "ready" | "installing" | "running" | "setup-failed";
+export type AppStatus = "ready" | "installing" | "starting" | "running" | "setup-failed";
 
 /** "" means the manifest didn't declare network use. */
 export type Network = "" | "none" | "optional" | "required";

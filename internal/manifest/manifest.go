@@ -78,6 +78,10 @@ type Runtime struct {
 	// Version is a Python version such as "3.12" or a Node major version such
 	// as "20". It is empty for native and static apps.
 	Version string
+	// Tools are extra toolchains the app needs next to its main runtime, by
+	// version, such as Node to build a Python app's frontend. Kind still
+	// decides how the app's own environment is built.
+	Tools map[RuntimeKind]string
 }
 
 // Setup is the optional [setup] table, run once per installed version.
@@ -128,6 +132,9 @@ type Launch struct {
 	// Port is a fixed port for apps that ignore CUBBY_PORT; 0 means Cubby
 	// picks a free one.
 	Port int
+	// Env sets extra environment variables for setup and launch, so apps can
+	// read Cubby's values under their own names. Values may use Variables.
+	Env map[string]string
 }
 
 // Ready is an HTTP readiness check.

@@ -11,6 +11,8 @@ export interface LibraryClient {
   addApp(): Promise<AddAppOutcome>;
   launch(id: string): Promise<void>;
   stop(id: string): Promise<void>;
+  /** Runs an app's setup again after it failed. */
+  retrySetup(id: string): Promise<void>;
   /** Calls listener whenever the library changes; returns an unsubscribe function. */
   subscribe(listener: () => void): () => void;
 }
@@ -61,6 +63,7 @@ const desktopClient: LibraryClient = {
 
   launch: (id) => LibraryService.Launch(id),
   stop: (id) => LibraryService.Stop(id),
+  retrySetup: (id) => LibraryService.RetrySetup(id),
   subscribe: (listener) => Events.On("library:changed", () => listener()),
 };
 

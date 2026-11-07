@@ -1,0 +1,21 @@
+# A Python API whose frontend is built with Node (like BigO).
+schema = 1
+
+[app]
+id = "dev.john.bigo"
+name = "BigO"
+version = "1.0.0"
+
+[runtime]
+kind = "python"
+version = "3.12"
+tools = { node = "20" }
+
+[setup]
+requirements = "backend/requirements.txt"
+run = "cd frontend && npm ci && npm run build"
+
+[launch]
+type = "web-server"
+run = "cd backend && python -m uvicorn app.main:app --port $CUBBY_PORT"
+env = { COURSE_DB = "$CUBBY_DATA_DIR/course.db" }

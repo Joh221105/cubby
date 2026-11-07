@@ -33,11 +33,16 @@ export default function App() {
     if (!client) {
       return;
     }
-    const stopping = app.status === "running";
+    const [action, run] =
+      app.status === "running"
+        ? ["stop", () => client.stop(app.id)]
+        : app.status === "setup-failed"
+          ? ["set up", () => client.retrySetup(app.id)]
+          : ["launch", () => client.launch(app.id)];
     try {
-      await (stopping ? client.stop(app.id) : client.launch(app.id));
+      await run();
     } catch (err) {
-      setNotice({ kind: "error", title: `Couldn't ${stopping ? "stop" : "launch"} ${app.name}`, message: errorMessage(err) });
+      setNotice({ kind: "error", title: `Couldn't ${action} ${app.name}`, message: errorMessage(err) });
     }
   };
 

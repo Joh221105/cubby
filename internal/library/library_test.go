@@ -8,12 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Joh221105/cubby/internal/layout"
+	"github.com/Joh221105/cubby/internal/store"
 )
 
 // With helperEnv set, the test binary acts as a native app instead of
@@ -21,14 +23,21 @@ import (
 const helperEnv = "CUBBY_LIBRARY_TEST_HELPER"
 
 func TestMain(m *testing.M) {
-	if os.Getenv(helperEnv) == "" {
+	switch os.Getenv(helperEnv) {
+	case "":
 		os.Exit(m.Run())
+	case "server": // answers every request with $GREETING
+		err := http.ListenAndServe("127.0.0.1:"+os.Getenv("CUBBY_PORT"), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, os.Getenv("GREETING"))
+		}))
+		panic(err)
+	default: // records the environment Cubby gave it, then keeps running
+		env := strings.Join([]string{os.Getenv("CUBBY_APP_ID"), os.Getenv("CUBBY_DATA_DIR"), os.Getenv("CUBBY_PORT")}, "\n")
+		if err := os.WriteFile(filepath.Join(os.Getenv("CUBBY_DATA_DIR"), "env.txt"), []byte(env), 0o644); err != nil {
+			os.Exit(1)
+		}
+		time.Sleep(time.Hour)
 	}
-	env := strings.Join([]string{os.Getenv("CUBBY_APP_ID"), os.Getenv("CUBBY_DATA_DIR"), os.Getenv("CUBBY_PORT")}, "\n")
-	if err := os.WriteFile(filepath.Join(os.Getenv("CUBBY_DATA_DIR"), "env.txt"), []byte(env), 0o644); err != nil {
-		os.Exit(1)
-	}
-	time.Sleep(time.Hour)
 }
 
 const textbookManifest = `schema = 1
@@ -117,20 +126,20 @@ func TestImportRejects(t *testing.T) {
 		t.Errorf("invalid manifest: Import() = %+v, %v; want ErrInvalidManifest with diagnostics", result, err)
 	}
 
-	python := newAppFolder(t, map[string]string{"cubby.toml": `schema = 1
+	cli := newAppFolder(t, map[string]string{"cubby.toml": `schema = 1
 [app]
-id = "dev.john.dash"
-name = "Dash"
+id = "dev.john.notes"
+name = "Notes"
 version = "1.0.0"
 [runtime]
 kind = "python"
 version = "3.12"
 [launch]
-type = "web-server"
-run = "python app.py"
+type = "cli"
+run = "python -m notes"
 `})
-	if _, err := lib.Import(ctx, python); err == nil || !strings.Contains(err.Error(), "can't be added yet") {
-		t.Errorf("python app: Import() error = %v, want one saying it can't be added yet", err)
+	if _, err := lib.Import(ctx, cli); err == nil || !strings.Contains(err.Error(), "can't be added yet") {
+		t.Errorf("cli app: Import() error = %v, want one saying it can't be added yet", err)
 	}
 
 	if _, err := lib.Import(ctx, t.TempDir()); !errors.Is(err, os.ErrNotExist) {
@@ -249,14 +258,25 @@ func TestExecutableFindsTheBundleExecutable(t *testing.T) {
 	}
 }
 
-// nativeApp creates a native app whose executable is this test binary.
+// nativeApp creates a native window app whose executable is this test binary.
 func nativeApp(t *testing.T) string {
+	return helperApp(t, "native", "", "")
+}
+
+// helperApp creates a native app, with ID dev.john.game, whose executable is
+// this test binary running in the given helper mode. extraLaunch and setup
+// are added to [launch] and [setup].
+func helperApp(t *testing.T, mode, extraLaunch, setup string) string {
 	t.Helper()
 	exe := "game"
 	if runtime.GOOS == "windows" {
 		exe = "game.exe"
 	}
-	src := newAppFolder(t, map[string]string{"cubby.toml": `schema = 1
+	launchType := "window"
+	if mode == "server" {
+		launchType = "web-server"
+	}
+	manifest := `schema = 1
 [app]
 id = "dev.john.game"
 name = "Game"
@@ -264,15 +284,19 @@ version = "1.0.0"
 [runtime]
 kind = "native"
 [launch]
-type = "window"
+type = "` + launchType + `"
 run = "` + exe + `"
-`})
+` + extraLaunch + "\n"
+	if setup != "" {
+		manifest += "[setup]\nrun = " + strconv.Quote(setup) + "\n"
+	}
+	src := newAppFolder(t, map[string]string{"cubby.toml": manifest})
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	copyFile(t, self, filepath.Join(src, exe))
-	t.Setenv(helperEnv, "1") // inherited by the app, which is this binary
+	t.Setenv(helperEnv, mode) // inherited by the app, which is this binary
 	return src
 }
 
@@ -369,4 +393,146 @@ func get(t *testing.T, url string) string {
 		t.Fatal(err)
 	}
 	return string(body)
+}
+
+func TestSetupRunsInTheBackground(t *testing.T) {
+	ctx := context.Background()
+	lib, _ := openLibrary(t)
+	result, err := lib.Import(ctx, helperApp(t, "native", "", "echo built> built.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.App.Status != StatusInstalling {
+		t.Errorf("status right after import = %q, want installing", result.App.Status)
+	}
+	waitForSetup(t, lib, "dev.john.game")
+	assertStatus(t, lib, "dev.john.game", StatusReady)
+
+	a, err := lib.store.App(ctx, "dev.john.game")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := strings.TrimSpace(readFile(t, filepath.Join(lib.versionDir(a.Current), "built.txt"))); out != "built" {
+		t.Errorf("setup output = %q, want the file setup wrote in the version folder", out)
+	}
+	if logs, _ := filepath.Glob(filepath.Join(lib.layout.Logs("dev.john.game"), "*-setup.log")); len(logs) != 1 {
+		t.Errorf("setup logs = %v, want one", logs)
+	}
+}
+
+func TestFailedSetupBlocksLaunchUntilRetried(t *testing.T) {
+	ctx := context.Background()
+	lib, _ := openLibrary(t)
+	if _, err := lib.Import(ctx, helperApp(t, "native", "", "exit 3")); err != nil {
+		t.Fatal(err)
+	}
+	waitForSetup(t, lib, "dev.john.game")
+	assertStatus(t, lib, "dev.john.game", StatusSetupFailed)
+
+	if _, err := lib.Launch(ctx, "dev.john.game"); err == nil || !strings.Contains(err.Error(), "setup failed") {
+		t.Errorf("Launch() error = %v, want one about the failed setup", err)
+	}
+	if err := lib.RetrySetup(ctx, "dev.john.game"); err != nil {
+		t.Fatal(err)
+	}
+	waitForSetup(t, lib, "dev.john.game")
+	assertStatus(t, lib, "dev.john.game", StatusSetupFailed) // the command still fails
+	if err := lib.RetrySetup(ctx, "dev.john.textbook"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("RetrySetup() of a missing app = %v, want ErrNotFound", err)
+	}
+}
+
+func TestLaunchWaitsForAWebServer(t *testing.T) {
+	ctx := context.Background()
+	lib, _ := openLibrary(t)
+	src := helperApp(t, "server", `env = { GREETING = "hello from $CUBBY_APP_ID" }`, "")
+	if _, err := lib.Import(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+
+	launched, err := lib.Launch(ctx, "dev.john.game")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertStatus(t, lib, "dev.john.game", StatusRunning) // Launch returns once it answers
+	if body := get(t, launched.URL); body != "hello from dev.john.game" {
+		t.Errorf("GET %s = %q, want the greeting with $CUBBY_APP_ID filled in", launched.URL, body)
+	}
+}
+
+func TestLaunchGivesUpOnAServerThatNeverAnswers(t *testing.T) {
+	ctx := context.Background()
+	lib, _ := openLibrary(t)
+	// The "native" helper never listens, as if it ignored $CUBBY_PORT.
+	src := helperApp(t, "native", "", "")
+	write(t, filepath.Join(src, "cubby.toml"), strings.Replace(
+		strings.Replace(readFile(t, filepath.Join(src, "cubby.toml")), `type = "window"`, `type = "web-server"`, 1),
+		"[launch]\n", "[launch]\nready = { timeout_secs = 1 }\n", 1))
+	if _, err := lib.Import(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := lib.Launch(ctx, "dev.john.game")
+	if err == nil || !strings.Contains(err.Error(), "didn't answer") || !strings.Contains(err.Error(), "$CUBBY_PORT") {
+		t.Fatalf("Launch() error = %v, want a readiness timeout that suggests the fix", err)
+	}
+	eventually(t, func() bool { return statusOf(t, lib, "dev.john.game") == StatusReady }, "the app to be stopped")
+}
+
+// Real toolchains, for CI and manual checks: CUBBY_NETWORK_TESTS=1.
+func TestRealNodeApp(t *testing.T) {
+	if os.Getenv("CUBBY_NETWORK_TESTS") == "" {
+		t.Skip("set CUBBY_NETWORK_TESTS=1 to download real toolchains")
+	}
+	ctx := context.Background()
+	lib, _ := openLibrary(t)
+	src := newAppFolder(t, map[string]string{
+		"cubby.toml": `schema = 1
+[app]
+id = "dev.john.hello"
+name = "Hello"
+version = "1.0.0"
+[runtime]
+kind = "node"
+version = "24"
+[setup]
+run = "node --version"
+[launch]
+type = "web-server"
+run = "node server.js"
+env = { PORT = "$CUBBY_PORT" }
+`,
+		"server.js": `require("http").createServer((_, res) => res.end("hello from node " + process.version)).listen(process.env.PORT);`,
+	})
+	if _, err := lib.Import(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	waitForSetup(t, lib, "dev.john.hello")
+	assertStatus(t, lib, "dev.john.hello", StatusReady)
+
+	launched, err := lib.Launch(ctx, "dev.john.hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := get(t, launched.URL); !strings.HasPrefix(body, "hello from node v24.") {
+		t.Errorf("GET = %q, want Cubby's Node 24 to answer", body)
+	}
+}
+
+// waitForSetup waits until the app's setup has finished, either way.
+func waitForSetup(t *testing.T, lib *Library, id string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Minute) // real toolchain downloads can be slow
+	for {
+		lib.mu.Lock()
+		busy := len(lib.settingUp) > 0
+		lib.mu.Unlock()
+		if !busy && statusOf(t, lib, id) != StatusInstalling {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("setup of %s didn't finish", id)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }

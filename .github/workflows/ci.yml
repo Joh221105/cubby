@@ -30,7 +30,10 @@ jobs:
           version: v2.15.0
       - name: Test
         # The race detector needs cgo, which the Windows runner doesn't set up.
+        # CUBBY_NETWORK_TESTS downloads real Node, uv, and Python.
         run: go test ${{ runner.os == 'macOS' && '-race' || '' }} ./cmd/... ./internal/... ./desktop
+        env:
+          CUBBY_NETWORK_TESTS: "1"
       - name: Build CLI
         run: go build ./cmd/cubby
 

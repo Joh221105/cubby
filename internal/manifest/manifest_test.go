@@ -306,3 +306,46 @@ func writeFile(t *testing.T, name string, data []byte) {
 }
 
 func file() *fstest.MapFile { return &fstest.MapFile{} }
+
+func TestEnvMergesByVariablePerPlatform(t *testing.T) {
+	m, diags := Parse(readFile(t, "testdata/valid/node-server.toml"), Options{})
+	if m == nil {
+		t.Fatalf("Parse failed: %v", diags)
+	}
+	shared := map[string]string{"PORT": "$CUBBY_PORT", "BACKPROP_DATA_DIR": "${CUBBY_DATA_DIR}"}
+	if got := m.Launch[MacOS].Env; !reflect.DeepEqual(got, shared) {
+		t.Errorf("macOS env = %v, want %v", got, shared)
+	}
+	windows := map[string]string{"PORT": "$CUBBY_PORT", "BACKPROP_DATA_DIR": "${CUBBY_DATA_DIR}", "NODE_OPTIONS": "--no-warnings"}
+	if got := m.Launch[Windows].Env; !reflect.DeepEqual(got, windows) {
+		t.Errorf("Windows env = %v, want %v", got, windows)
+	}
+	if m.Launch[Windows].Run != "node src/server/main.ts" {
+		t.Errorf("Windows run = %q, want the shared command", m.Launch[Windows].Run)
+	}
+}
+
+func TestToolsAreParsed(t *testing.T) {
+	m, diags := Parse(readFile(t, "testdata/valid/python-with-node.toml"), Options{})
+	if m == nil {
+		t.Fatalf("Parse failed: %v", diags)
+	}
+	if want := map[RuntimeKind]string{RuntimeNode: "20"}; !reflect.DeepEqual(m.Runtime.Tools, want) {
+		t.Errorf("Tools = %v, want %v", m.Runtime.Tools, want)
+	}
+}
+
+func TestExpand(t *testing.T) {
+	values := map[string]string{"CUBBY_PORT": "5173", "CUBBY_DATA_DIR": `C:\Users\j\Cubby\data\app`}
+	for in, want := range map[string]string{
+		"--port $CUBBY_PORT":           "--port 5173",
+		"--port=${CUBBY_PORT}":         "--port=5173",
+		"$CUBBY_DATA_DIR/course.db":    `C:\Users\j\Cubby\data\app/course.db`,
+		"$HOME and $CUBBY_APP_ID stay": "$HOME and $CUBBY_APP_ID stay",
+		"no variables":                 "no variables",
+	} {
+		if got := Expand(in, values); got != want {
+			t.Errorf("Expand(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -130,6 +130,27 @@ open = "browser"
 exclude = ["node_modules", ".git", "dist"]
 ```
 
+An app whose settings have their own names maps Cubby's values onto them with `env`, and an app that needs a second toolchain asks for it with `tools` (D-021, D-022):
+
+```toml
+# A Python API with a Node-built frontend
+[runtime]
+kind = "python"
+version = "3.12"
+tools = { node = "24" }
+
+[setup]
+requirements = "backend/requirements.txt"
+run = "cd frontend && npm ci && npm run build"
+
+[launch]
+type = "web-server"
+run = "cd backend && python -m uvicorn app.main:app --port $CUBBY_PORT"
+env = { COURSE_DB = "$CUBBY_DATA_DIR/course.db" }
+```
+
+`cubby init` drafts a commented manifest like these by looking at a project's files (D-020).
+
 Shorter examples for the other runtimes:
 
 ```toml
@@ -173,7 +194,9 @@ run = "Serve.exe"
 
 **Contract rules**
 
-- Cubby injects `CUBBY_PORT` (a free port), `CUBBY_DATA_DIR` (per-app storage that survives updates), and `CUBBY_APP_ID` into every launch.
+- Cubby injects `CUBBY_PORT` (a free port), `CUBBY_DATA_DIR` (per-app storage that survives updates), and `CUBBY_APP_ID` into every setup and launch. Commands and `env` values can use them as `$NAME` on every platform; Cubby fills them in itself (D-015), and the validator flags any other `$CUBBY_` name as a typo.
+- `[launch].env` sets extra variables for setup and launch. It can't set `CUBBY_*` or `PATH`, and platform tables merge into it variable by variable.
+- `[runtime].tools` names extra toolchains (`node`, `python`) by version; they're on `PATH` for setup and launch.
 - Apps write user data only to `CUBBY_DATA_DIR`. The install folder may be replaced on every update.
 - `[app].network` is `"none"`, `"optional"`, or `"required"` and is shown before install. It is a declaration, not enforcement, in v1.
 - `[launch.macos]` and `[launch.windows]` override `[launch]` field by field.
@@ -260,7 +283,7 @@ Cubby never uses the Python or Node already on the machine. Toolchains are share
 
 | Runtime | Toolchain | Per-app environment | Setup step | Launch |
 | --- | --- | --- | --- | --- |
-| Python | uv sidecar installs the requested version into Cubby's `toolchains/python` | `uv venv` in the app version's folder | `uv pip sync` from `requirements.txt`, or `uv sync` from `pyproject.toml` | venv's `bin` (or `Scripts`) first on `PATH` |
+| Python | uv (pinned, downloaded once) installs the requested version into Cubby's `toolchains/python` | `uv venv` in the app version's folder | `uv pip install -r` from `requirements.txt` or `pyproject.toml` (D-023) | venv's `bin` (or `Scripts`) first on `PATH` |
 | Node | Official build for the major version, checksum-verified, cached in `toolchains/node` | `node_modules` in the app version's folder; npm cache inside Cubby | `[setup].run`, usually `npm ci` plus a build | Toolchain first on `PATH` |
 | Static | None | None | None | Cubby's built-in static file server on `CUBBY_PORT` |
 | Native | None | None | Optional `[setup].run` | Executable or `.app` bundle run directly |
@@ -374,17 +397,17 @@ Done when a static site and a native game import, launch, and stop from the UI o
 
 ### M2 Managed runtimes
 
-- [ ] Runtime adapter trait shared by all four runtimes
-- [ ] Bundle uv as a sidecar; Python adapter (toolchain, venv, requirements sync)
-- [ ] Node adapter: download, verify checksum, cache; run `[setup].run`
-- [ ] Background setup with Installing, Ready, and Setup failed states plus log files
+- [x] Runtime adapter trait shared by all four runtimes
+- [x] Bundle uv as a sidecar; Python adapter (toolchain, venv, requirements sync). uv is downloaded once and pinned for now; bundling it in the installer comes with packaging (D-023)
+- [x] Node adapter: download, verify checksum, cache; run `[setup].run`
+- [x] Background setup with Installing, Ready, and Setup failed states plus log files
 
 Done when, on a fresh VM with only Cubby installed, a Streamlit app and a Vite app both reach Ready and launch.
 
 ### M3 Supervision
 
-- [ ] Free-port allocation and env injection
-- [ ] HTTP readiness check, then open the default browser
+- [x] Free-port allocation and env injection
+- [x] HTTP readiness check, then open the default browser
 - [ ] Graceful stop, then kill the whole tree; single-instance rule
 - [ ] Crash detection with stderr tail; session rows; PID reconciliation on startup
 
