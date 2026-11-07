@@ -121,7 +121,6 @@ function appFromGo(app: goLibrary.App): LibraryApp {
     source: { kind: app.source.kind as SourceKind, label: app.source.label },
     addedAt: app.addedAt,
     lastLaunchedAt: app.lastLaunchedAt ?? undefined,
-    playTimeMs: app.playTimeMs,
     lastExit: app.lastExit
       ? {
           reason: app.lastExit.reason as string as LastExit["reason"],

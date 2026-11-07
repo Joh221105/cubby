@@ -47,7 +47,6 @@ export function Home({
             <select value={order} onChange={(event) => setOrder(event.target.value as SortOrder)}>
               <option value="name">Name</option>
               <option value="recent">Last launched</option>
-              <option value="playtime">Play time</option>
             </select>
           </label>
         </header>

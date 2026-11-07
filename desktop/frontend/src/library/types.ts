@@ -35,7 +35,6 @@ export interface LibraryApp {
   /** Unix milliseconds. */
   addedAt: number;
   lastLaunchedAt?: number;
-  playTimeMs: number;
   lastExit?: LastExit;
   /** The last launch's log file. */
   logPath?: string;

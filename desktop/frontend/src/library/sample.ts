@@ -116,7 +116,6 @@ export function sampleLibrary(now: number): Library {
     network: "",
     source: { kind: "folder", label: `~/dev/${a.id.split(".").at(-1) ?? a.id}` },
     addedAt: now - 30 * DAY,
-    playTimeMs: 0,
     screenshotUrls: [],
     readmePath: "README.md",
     ...a,
@@ -133,7 +132,6 @@ export function sampleLibrary(now: number): Library {
         collections: ["Games"],
         source: { kind: "github", label: "john/serve" },
         lastLaunchedAt: now - 2 * HOUR,
-        playTimeMs: 41.5 * HOUR,
       }),
       app({
         id: "dev.john.textbook",
@@ -144,7 +142,6 @@ export function sampleLibrary(now: number): Library {
         collections: ["Learning"],
         network: "none",
         lastLaunchedAt: now - 1 * DAY,
-        playTimeMs: 12.2 * HOUR,
       }),
       app({
         id: "dev.john.dashboard",
@@ -155,7 +152,6 @@ export function sampleLibrary(now: number): Library {
         collections: ["Tools"],
         network: "optional",
         lastLaunchedAt: now - 3 * DAY,
-        playTimeMs: 5 * HOUR,
       }),
       app({
         id: "dev.john.desktop-pet",
@@ -164,7 +160,6 @@ export function sampleLibrary(now: number): Library {
         runtime: "native",
         collections: ["Games"],
         lastLaunchedAt: now - 9 * DAY,
-        playTimeMs: 2.3 * HOUR,
       }),
       app({
         id: "dev.john.wand",
@@ -183,7 +178,6 @@ export function sampleLibrary(now: number): Library {
         runtime: "python",
         collections: ["Tools"],
         lastLaunchedAt: now - 20 * DAY,
-        playTimeMs: 40 * 60 * 1000,
       }),
       app({
         id: "dev.john.pixel",
@@ -208,7 +202,6 @@ export function sampleLibrary(now: number): Library {
         runtime: "node",
         status: "crashed",
         lastLaunchedAt: now - 45 * DAY,
-        playTimeMs: 3 * HOUR,
         logPath: "~/Library/Application Support/Cubby/logs/dev.john.recipes/launch.log",
         lastExit: {
           reason: "crashed",

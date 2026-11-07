@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Collection, LastExit, LibraryApp } from "../library/types";
-import { formatLastLaunched, formatPlayTime, networkLabels, runtimeLabels, statusLabels } from "../library/view";
+import { formatLastLaunched, networkLabels, runtimeLabels, statusLabels } from "../library/view";
 import { AppArt } from "./AppArt";
 import { PlayButton } from "./PlayButton";
 import { Readme } from "./Readme";
@@ -48,7 +48,6 @@ export function AppPage({
       <div className="playbar">
         <PlayButton app={app} size="large" onPlay={actions.onPlay} />
         <Stat label="Last launched" value={formatLastLaunched(app.lastLaunchedAt, now)} />
-        <Stat label="Play time" value={formatPlayTime(app.playTimeMs)} />
         <Stat label="Status" value={statusLabels[app.status]} />
         <button
           type="button"

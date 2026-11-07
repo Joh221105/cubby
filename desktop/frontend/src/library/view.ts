@@ -17,7 +17,7 @@ export function sidebarGroups(apps: LibraryApp[]): SidebarGroup[] {
   return groups.filter((group) => group.apps.length > 0);
 }
 
-export type SortOrder = "name" | "recent" | "playtime";
+export type SortOrder = "name" | "recent";
 
 export function sortApps(apps: LibraryApp[], order: SortOrder): LibraryApp[] {
   const sorted = [...apps];
@@ -26,8 +26,6 @@ export function sortApps(apps: LibraryApp[], order: SortOrder): LibraryApp[] {
       return sorted.sort((a, b) => byText(a.name, b.name));
     case "recent":
       return sorted.sort((a, b) => (b.lastLaunchedAt ?? 0) - (a.lastLaunchedAt ?? 0) || byText(a.name, b.name));
-    case "playtime":
-      return sorted.sort((a, b) => b.playTimeMs - a.playTimeMs || byText(a.name, b.name));
   }
 }
 
@@ -101,7 +99,7 @@ export function pressPlay(app: LibraryApp, now: number): LibraryApp {
     case "crashed":
       return { ...app, status: "running", lastLaunchedAt: now };
     case "running":
-      return { ...app, status: "ready", playTimeMs: app.playTimeMs + now - (app.lastLaunchedAt ?? now) };
+      return { ...app, status: "ready" };
     case "setup-failed":
       return { ...app, status: "installing" };
     case "installing":
@@ -109,18 +107,6 @@ export function pressPlay(app: LibraryApp, now: number): LibraryApp {
     case "stopping":
       return app;
   }
-}
-
-export function formatPlayTime(ms: number): string {
-  const minutes = Math.round(ms / 60_000);
-  if (minutes === 0) {
-    return "Not played yet";
-  }
-  if (minutes < 60) {
-    return minutes === 1 ? "1 minute" : `${minutes} minutes`;
-  }
-  const hours = Math.round((ms / 3_600_000) * 10) / 10;
-  return hours === 1 ? "1 hour" : `${hours} hours`;
 }
 
 export function formatLastLaunched(at: number | undefined, now: number): string {

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { LibraryApp } from "./types";
 import {
   formatLastLaunched,
-  formatPlayTime,
   fuzzyScore,
   pressPlay,
   recentApps,
@@ -22,16 +21,15 @@ function app(overrides: Partial<LibraryApp> & Pick<LibraryApp, "id" | "name">): 
     network: "",
     source: { kind: "folder", label: "" },
     addedAt: 0,
-    playTimeMs: 0,
     screenshotUrls: [],
     readmePath: undefined,
     ...overrides,
   };
 }
 
-const serve = app({ id: "serve", name: "Serve", collections: ["Games"], favorite: true, status: "running", lastLaunchedAt: 300, playTimeMs: 10 });
-const book = app({ id: "book", name: "textbook", summary: "Live examples", collections: ["Learning", "Games"], lastLaunchedAt: 200, playTimeMs: 50 });
-const notes = app({ id: "notes", name: "Notes", playTimeMs: 50 });
+const serve = app({ id: "serve", name: "Serve", collections: ["Games"], favorite: true, status: "running", lastLaunchedAt: 300 });
+const book = app({ id: "book", name: "textbook", summary: "Live examples", collections: ["Learning", "Games"], lastLaunchedAt: 200 });
+const notes = app({ id: "notes", name: "Notes" });
 const apps = [serve, book, notes];
 
 describe("sidebarGroups", () => {
@@ -71,15 +69,14 @@ describe("fuzzyScore and searchApps", () => {
 });
 
 describe("sortApps", () => {
-  it("sorts by name, recency, or play time, breaking ties by name", () => {
+  it("sorts by name or recency, breaking ties by name", () => {
     expect(sortApps(apps, "name").map((a) => a.id)).toEqual(["notes", "serve", "book"]);
     expect(sortApps(apps, "recent").map((a) => a.id)).toEqual(["serve", "book", "notes"]);
-    expect(sortApps(apps, "playtime").map((a) => a.id)).toEqual(["notes", "book", "serve"]);
   });
 
   it("doesn't modify its input", () => {
     const input = [...apps];
-    sortApps(input, "playtime");
+    sortApps(input, "recent");
     expect(input).toEqual(apps);
   });
 });
@@ -92,10 +89,10 @@ describe("recentApps", () => {
 });
 
 describe("pressPlay", () => {
-  it("starts a ready app and stops a running one, adding the session to play time", () => {
+  it("starts a ready app and stops a running one", () => {
     const started = pressPlay(notes, 1_000);
     expect(started).toMatchObject({ status: "running", lastLaunchedAt: 1_000 });
-    expect(pressPlay(started, 61_000)).toMatchObject({ status: "ready", playTimeMs: 50 + 60_000 });
+    expect(pressPlay(started, 61_000)).toMatchObject({ status: "ready", lastLaunchedAt: 1_000 });
   });
 
   it("launches a crashed app again", () => {
@@ -107,18 +104,6 @@ describe("pressPlay", () => {
     expect(pressPlay(failed, 1)).toMatchObject({ status: "installing" });
     const installing = app({ id: "i", name: "I", status: "installing" });
     expect(pressPlay(installing, 1)).toBe(installing);
-  });
-});
-
-describe("formatPlayTime", () => {
-  it.each([
-    [0, "Not played yet"],
-    [60_000, "1 minute"],
-    [42 * 60_000, "42 minutes"],
-    [3_600_000, "1 hour"],
-    [12.44 * 3_600_000, "12.4 hours"],
-  ])("formats %d ms as %s", (ms, want) => {
-    expect(formatPlayTime(ms)).toBe(want);
   });
 });
 

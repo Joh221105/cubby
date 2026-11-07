@@ -43,6 +43,7 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 | D-033 | ⌘K opens a fuzzy command palette; the sidebar box only filters | Proposed | 2026-11-07 |
 | D-034 | Installed manifests are cached in memory | Proposed | 2026-11-07 |
 | D-035 | The sidebar lists only Favorites and Apps for now | Accepted | 2026-11-07 |
+| D-036 | Play time isn't shown | Accepted | 2026-11-07 |
 
 ## Template
 
@@ -410,3 +411,13 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 - **John's reasons:** There aren't many apps yet, so a plain list of apps plus favorites is enough for now.
 - **Drafted by Claude, confirm:** Removing it is cheap to undo; the grouping logic is in git history (M4 commit).
 - **Revisit if:** The library grows past what fits on one screen of the sidebar, or collections are wanted for browsing again.
+
+## D-036: Play time isn't shown
+
+- **Status:** Accepted · 2026-11-07
+- **Context:** M3 added play time (total running time from launch sessions), shown on app pages and offered as a sort order on Home.
+- **Options considered:** Keep showing it; remove it from the UI.
+- **Decision:** App pages no longer show play time and Home no longer sorts by it. Cubby still records every launch session, which drives Last launched, Recents, and crash reports, and the Go side still computes play time, so showing it again is a UI change only.
+- **John's reasons:** He doesn't think the play-time stat is needed.
+- **Drafted by Claude, confirm:** Most of these apps are tools rather than games, where time spent isn't a useful number.
+- **Revisit if:** Play time becomes useful for the write-up's numbers or for games in the library.
