@@ -42,6 +42,7 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 | D-032 | App images and READMEs are treated as untrusted in Cubby's window | Proposed | 2026-11-07 |
 | D-033 | ⌘K opens a fuzzy command palette; the sidebar box only filters | Proposed | 2026-11-07 |
 | D-034 | Installed manifests are cached in memory | Proposed | 2026-11-07 |
+| D-035 | The sidebar lists only Favorites and Apps for now | Accepted | 2026-11-07 |
 
 ## Template
 
@@ -399,3 +400,13 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 - **John's reasons:** Not stated yet.
 - **Drafted by Claude, confirm:** Installed versions never change, so the cache can't go stale and needs no invalidation, and the database stays free of duplicated manifest data.
 - **Revisit if:** Uninstall or "Free up space" (M6) deletes version folders, which should then drop their cache entries.
+
+## D-035: The sidebar lists only Favorites and Apps for now
+
+- **Status:** Accepted · 2026-11-07
+- **Context:** M4 gave the sidebar a filter box and groups for Running, Favorites, Recents, each collection, and All apps (D-031). With only a few apps, that's more structure than the library needs.
+- **Options considered:** Keep the full set of groups; show only Favorites and Apps.
+- **Decision:** The sidebar shows Home, Favorites (when there are any), and Apps (every app, by name). The filter box and the other groups are gone; a running app still shows "Running" on its row, and the ⌘K palette is still there for finding apps. Collections stay in the database and on app pages.
+- **John's reasons:** There aren't many apps yet, so a plain list of apps plus favorites is enough for now.
+- **Drafted by Claude, confirm:** Removing it is cheap to undo; the grouping logic is in git history (M4 commit).
+- **Revisit if:** The library grows past what fits on one screen of the sidebar, or collections are wanted for browsing again.

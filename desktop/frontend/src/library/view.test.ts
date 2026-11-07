@@ -4,7 +4,6 @@ import {
   formatLastLaunched,
   formatPlayTime,
   fuzzyScore,
-  matchesQuery,
   pressPlay,
   recentApps,
   searchApps,
@@ -36,40 +35,16 @@ const notes = app({ id: "notes", name: "Notes", playTimeMs: 50 });
 const apps = [serve, book, notes];
 
 describe("sidebarGroups", () => {
-  const collections = [
-    { id: 1, name: "Games" },
-    { id: 2, name: "Learning" },
-    { id: 3, name: "Empty" },
-  ];
-  const now = 1_000;
-
-  it("orders Running, Favorites, Recents, collections, then All apps", () => {
-    const groups = sidebarGroups(apps, collections, "", now);
-    expect(groups.map((g) => [g.title, g.apps.map((a) => a.id)])).toEqual([
-      ["Running", ["serve"]],
+  it("lists favorites, then every app by name", () => {
+    expect(sidebarGroups(apps).map((g) => [g.title, g.apps.map((a) => a.id)])).toEqual([
       ["Favorites", ["serve"]],
-      ["Recents", ["serve", "book"]],
-      ["Games", ["serve", "book"]],
-      ["Learning", ["book"]],
-      ["Empty", []],
-      ["All apps", ["notes", "serve", "book"]],
+      ["Apps", ["notes", "serve", "book"]],
     ]);
-    expect(groups.find((g) => g.title === "Games")?.collectionId).toBe(1);
   });
 
-  it("leaves out apps launched more than 30 days ago from Recents", () => {
-    const later = 31 * 86_400_000 + 300;
-    expect(sidebarGroups(apps, [], "", later).map((g) => g.title)).not.toContain("Recents");
-  });
-
-  it("drops groups that the search leaves empty, including collections", () => {
-    expect(sidebarGroups(apps, collections, "examples", now).map((g) => g.title)).toEqual([
-      "Recents",
-      "Games",
-      "Learning",
-      "All apps",
-    ]);
-    expect(sidebarGroups(apps, collections, "nothing matches", now)).toEqual([]);
+  it("leaves out Favorites when there are none, and everything when the library is empty", () => {
+    expect(sidebarGroups([notes]).map((g) => g.title)).toEqual(["Apps"]);
+    expect(sidebarGroups([])).toEqual([]);
   });
 });
 
@@ -92,16 +67,6 @@ describe("fuzzyScore and searchApps", () => {
     const mention = app({ id: "m", name: "Notes", summary: "toolbox notes" });
     expect(searchApps([mention, tools], "toolbox").map((a) => a.id)).toEqual(["t", "m"]);
     expect(searchApps([mention, tools], "zzz")).toEqual([]);
-  });
-});
-
-describe("matchesQuery", () => {
-  it("searches names, summaries, and collections without case", () => {
-    expect(matchesQuery(book, "TEXT")).toBe(true);
-    expect(matchesQuery(book, "live")).toBe(true);
-    expect(matchesQuery(book, "learn")).toBe(true);
-    expect(matchesQuery(book, "  ")).toBe(true);
-    expect(matchesQuery(book, "serve")).toBe(false);
   });
 });
 

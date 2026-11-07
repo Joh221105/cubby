@@ -1,66 +1,20 @@
 // Pure helpers that turn the library into what each part of the UI shows.
-import type { AppStatus, Collection, LibraryApp, Network, RuntimeKind } from "./types";
+import type { AppStatus, LibraryApp, Network, RuntimeKind } from "./types";
 
 export interface SidebarGroup {
   id: string;
   title: string;
   apps: LibraryApp[];
-  /** Set for user collections, which can be renamed and deleted. */
-  collectionId?: number;
 }
 
-/** Recents shows apps launched in this many days, up to recentLimit. */
-const recentDays = 30;
-const recentLimit = 8;
-
-/**
- * Groups apps for the sidebar: Running, Favorites, and Recents first, then
- * each collection in its saved order, then All apps. An app can appear in
- * several groups. Empty groups are hidden, except collections when there's
- * no search, so a new or emptied collection can still be renamed.
- */
-export function sidebarGroups(apps: LibraryApp[], collections: Collection[], query: string, now: number): SidebarGroup[] {
-  const matching = sortApps(
-    apps.filter((app) => matchesQuery(app, query)),
-    "name",
-  );
-  const searching = query.trim() !== "";
-  const recentSince = now - recentDays * 86_400_000;
-
+/** The sidebar's lists: Favorites, if any, then every app, by name. */
+export function sidebarGroups(apps: LibraryApp[]): SidebarGroup[] {
+  const byName = sortApps(apps, "name");
   const groups: SidebarGroup[] = [
-    { id: "running", title: "Running", apps: matching.filter((app) => isActive(app.status)) },
-    { id: "favorites", title: "Favorites", apps: matching.filter((app) => app.favorite) },
-    {
-      id: "recents",
-      title: "Recents",
-      apps: sortApps(
-        matching.filter((app) => app.lastLaunchedAt !== undefined && app.lastLaunchedAt >= recentSince),
-        "recent",
-      ).slice(0, recentLimit),
-    },
-    ...collections.map((c) => ({
-      id: `collection:${c.id}`,
-      title: c.name,
-      collectionId: c.id,
-      apps: matching.filter((app) => app.collections.includes(c.name)),
-    })),
-    { id: "all", title: "All apps", apps: matching },
+    { id: "favorites", title: "Favorites", apps: byName.filter((app) => app.favorite) },
+    { id: "apps", title: "Apps", apps: byName },
   ];
-  return groups.filter((group) => group.apps.length > 0 || (group.collectionId !== undefined && !searching));
-}
-
-/** Reports whether an app has a process: starting, running, or stopping. */
-export function isActive(status: AppStatus): boolean {
-  return status === "starting" || status === "running" || status === "stopping";
-}
-
-/** Case-insensitive search over name, summary, and collections. */
-export function matchesQuery(app: LibraryApp, query: string): boolean {
-  const q = query.trim().toLowerCase();
-  if (q === "") {
-    return true;
-  }
-  return [app.name, app.summary, ...app.collections].some((text) => text.toLowerCase().includes(q));
+  return groups.filter((group) => group.apps.length > 0);
 }
 
 export type SortOrder = "name" | "recent" | "playtime";

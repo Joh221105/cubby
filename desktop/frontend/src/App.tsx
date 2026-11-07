@@ -16,7 +16,6 @@ import { useNow } from "./useNow";
 export default function App() {
   const { client, state } = useLibrary();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const now = useNow();
@@ -42,7 +41,7 @@ export default function App() {
   const library = state.kind === "ready" ? state.library : undefined;
   const apps = useMemo(() => library?.apps ?? [], [library]);
   const collections = useMemo(() => library?.collections ?? [], [library]);
-  const groups = useMemo(() => sidebarGroups(apps, collections, query, now), [apps, collections, query, now]);
+  const groups = useMemo(() => sidebarGroups(apps), [apps]);
   const selected = apps.find((app) => app.id === selectedId);
 
   /** Runs a library action, showing a notice if it fails. */
@@ -112,15 +111,10 @@ export default function App() {
     <div className="app">
       <Sidebar
         groups={groups}
-        total={apps.length}
         selectedId={selected ? selected.id : null}
-        query={query}
-        onQueryChange={setQuery}
         onSelect={setSelectedId}
         onHome={() => setSelectedId(null)}
         onAddApp={addApp}
-        onRenameCollection={(id, name) => client && void attempt("Couldn't rename the collection", () => client.renameCollection(id, name))}
-        onDeleteCollection={(id) => client && void attempt("Couldn't delete the collection", () => client.deleteCollection(id))}
       />
 
       {/* Wails delivers folders dropped on this element to the Go side. */}
