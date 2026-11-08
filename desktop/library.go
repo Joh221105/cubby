@@ -182,7 +182,7 @@ func (s *LibraryService) showWindow(ctx context.Context, id, url string) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(self, viewerArgs(url, app.Name, icon)...)
+	cmd := exec.Command(self, viewerArgs(id, url, app.Name, icon)...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err

@@ -20,31 +20,32 @@ import (
 // can do nothing beyond what it could in a browser.
 const viewerFlag = "--cubby-viewer"
 
-// viewerArgs are the arguments that start a viewer for url, titled title,
-// with the app's icon file (or "") as its Dock icon.
-func viewerArgs(url, title, icon string) []string {
-	return []string{viewerFlag, url, title, icon}
+// viewerArgs are the arguments that start a viewer of an app at url, titled
+// title, with the app's icon file (or "") as its Dock or taskbar icon.
+func viewerArgs(appID, url, title, icon string) []string {
+	return []string{viewerFlag, appID, url, title, icon}
 }
 
 // runViewer runs a viewer until its window closes, Cubby asks it to quit, or
 // Cubby itself goes away. It reads commands from stdin: "focus" brings the
 // window to the front.
 func runViewer(args []string) {
-	if len(args) != 3 {
+	if len(args) != 4 {
 		os.Exit(2)
 	}
-	url, title, icon := args[0], args[1], args[2]
+	appID, url, title, icon := args[0], args[1], args[2], args[3]
 
+	separateTaskbarButton(appID)
 	app := application.New(application.Options{
-		Name:   title,
+		Name: title,
+		// The app's own icon in the Dock or taskbar. It must be set here:
+		// App.SetIcon does nothing until the app is running.
+		Icon:   windowIcon(icon),
 		Assets: application.AssetOptions{Handler: http.NotFoundHandler()}, // the window loads the app's own server
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 	})
-	if data, err := os.ReadFile(icon); icon != "" && err == nil {
-		app.SetIcon(data) // the app's own icon in the Dock, when the OS can read its format
-	}
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:  title,
 		Width:  1280,

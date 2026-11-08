@@ -56,6 +56,7 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 | D-046 | Rolling back switches the current version; nothing is reinstalled and data stays | Proposed | 2026-11-07 |
 | D-047 | `.cubby` files: a zip with a hashed file list, built from a record kept at import | Proposed | 2026-11-07 |
 | D-048 | Links, opened files, and dropped files all become one "open" request for the review | Proposed | 2026-11-07 |
+| D-049 | App windows show the app's own icon in the Dock and taskbar | Accepted | 2026-11-07 |
 
 ## Template
 
@@ -553,3 +554,13 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 - **John's reasons:** Not stated yet.
 - **Drafted by Claude, confirm:** One path means every way in ends at the same review, which is the rule that nothing installs without the user reading it.
 - **Revisit if:** A request should do something other than open a review, such as launching an installed app from a link.
+
+## D-049: App windows show the app's own icon in the Dock and taskbar
+
+- **Status:** Accepted · 2026-11-07
+- **Context:** App windows showed Cubby's icon in the Dock. The viewer set the app's icon with `App.SetIcon` before the app was running, which Wails ignores. On Windows, viewers also grouped under Cubby's taskbar button, since they run Cubby's executable, and Windows only reads PNG and ICO icons.
+- **Options considered:** Keep Cubby's icon; set the icon at startup and convert where needed.
+- **Decision:** The viewer passes the icon through `application.Options.Icon`, which Wails applies at startup. macOS gets the file as is (it reads SVG, PNG, JPEG, WebP, and ICO). On Windows, icons that aren't PNG or ICO are converted to PNG, SVGs drawn at 256×256 with `oksvg`, and each viewer sets its own AppUserModelID (`dev.john.cubby.app.<id>`) so it gets its own taskbar button.
+- **John's reasons:** He wants the taskbar to show the icon of the app that's open, not Cubby's.
+- **Drafted by Claude, confirm:** `oksvg` is pure Go and needs no system libraries, but it skips SVG text and rounded corners on rects, so a few icons look plainer on Windows than on macOS.
+- **Revisit if:** Icons with text matter on Windows; then render SVGs with the system's WebView2 instead.
