@@ -53,7 +53,14 @@ func (lib *Library) Import(ctx context.Context, path string) (ImportResult, erro
 	if err != nil {
 		return result, err
 	}
-	v, err := lib.install(src, m)
+	return lib.importFrom(ctx, src, m, store.Version{Source: store.SourceFolder, SourcePath: src}, result)
+}
+
+// importFrom installs the app in src, whose manifest m has been validated,
+// as a new version recording origin (a version with only its source fields
+// set), and starts its setup.
+func (lib *Library) importFrom(ctx context.Context, src string, m *manifest.Manifest, origin store.Version, result ImportResult) (ImportResult, error) {
+	v, err := lib.install(src, m, origin)
 	if err != nil {
 		return result, fmt.Errorf("copying %s into the library: %w", m.App.Name, err)
 	}
@@ -86,7 +93,7 @@ func (lib *Library) Import(ctx context.Context, path string) (ImportResult, erro
 // its version folder name. Staging keeps a half-finished copy from ever
 // looking installed. If that exact version is already installed, the copy is
 // discarded.
-func (lib *Library) install(src string, m *manifest.Manifest) (store.Version, error) {
+func (lib *Library) install(src string, m *manifest.Manifest, origin store.Version) (store.Version, error) {
 	appDir := lib.layout.App(m.App.ID)
 	if err := os.MkdirAll(appDir, 0o755); err != nil {
 		return store.Version{}, err
@@ -104,15 +111,12 @@ func (lib *Library) install(src string, m *manifest.Manifest) (store.Version, er
 		return store.Version{}, err
 	}
 
-	v := store.Version{
-		AppID:       m.App.ID,
-		Version:     m.App.Version,
-		ContentHash: hash,
-		Source:      store.SourceFolder,
-		SourcePath:  src,
-		ImportedAt:  time.Now(),
-		SetupStatus: store.SetupReady,
-	}
+	v := origin
+	v.AppID = m.App.ID
+	v.Version = m.App.Version
+	v.ContentHash = hash
+	v.ImportedAt = time.Now()
+	v.SetupStatus = store.SetupReady
 	if needsSetup(m) {
 		v.SetupStatus = store.SetupPending
 	}

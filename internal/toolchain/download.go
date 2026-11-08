@@ -1,20 +1,14 @@
 package toolchain
 
 import (
-	"archive/tar"
-	"archive/zip"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
-	"path"
-	"path/filepath"
 	"strings"
 )
 
@@ -68,128 +62,6 @@ func (m *Manager) getText(ctx context.Context, url string) (string, error) {
 	defer body.Close() //nolint:errcheck // read-only
 	data, err := io.ReadAll(io.LimitReader(body, 1<<20))
 	return string(data), err
-}
-
-// extract unpacks a .tar.gz or .zip archive into dst, which must not exist.
-// Entries that would land outside dst are refused.
-func extract(archive, name, dst string) error {
-	if err := os.Mkdir(dst, 0o755); err != nil {
-		return err
-	}
-	switch {
-	case strings.HasSuffix(name, ".tar.gz"):
-		return extractTarGz(archive, dst)
-	case strings.HasSuffix(name, ".zip"):
-		return extractZip(archive, dst)
-	}
-	return fmt.Errorf("don't know how to unpack %s", name)
-}
-
-func extractTarGz(archive, dst string) error {
-	f, err := os.Open(archive)
-	if err != nil {
-		return err
-	}
-	defer f.Close() //nolint:errcheck // read-only
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return err
-	}
-	tr := tar.NewReader(gz)
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		target, err := within(dst, hdr.Name)
-		if err != nil {
-			return err
-		}
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			err = os.MkdirAll(target, 0o755)
-		case tar.TypeReg:
-			err = writeFile(target, tr, fs.FileMode(hdr.Mode).Perm())
-		case tar.TypeSymlink:
-			if _, linkErr := within(dst, path.Join(path.Dir(hdr.Name), hdr.Linkname)); linkErr != nil || path.IsAbs(hdr.Linkname) {
-				return fmt.Errorf("%s links outside the archive", hdr.Name)
-			}
-			if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
-				err = os.Symlink(hdr.Linkname, target)
-			}
-		}
-		if err != nil {
-			return err
-		}
-	}
-}
-
-func extractZip(archive, dst string) error {
-	r, err := zip.OpenReader(archive)
-	if err != nil {
-		return err
-	}
-	defer r.Close() //nolint:errcheck // read-only
-	for _, f := range r.File {
-		target, err := within(dst, f.Name)
-		if err != nil {
-			return err
-		}
-		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
-			}
-			continue
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return err
-		}
-		err = writeFile(target, rc, f.Mode().Perm()|0o600)
-		if err := errors.Join(err, rc.Close()); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func writeFile(path string, r io.Reader, perm fs.FileMode) (err error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-	_, err = io.Copy(f, r)
-	return err
-}
-
-// within joins an archive entry's name onto dst, refusing names that escape
-// it ("../x", "/etc/x").
-func within(dst, name string) (string, error) {
-	rel := path.Clean(strings.ReplaceAll(name, `\`, "/"))
-	if path.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", fmt.Errorf("archive entry %q points outside its folder", name)
-	}
-	return filepath.Join(dst, filepath.FromSlash(rel)), nil
-}
-
-// onlyChild returns the single folder inside dir; release archives wrap
-// their contents in one top-level folder.
-func onlyChild(dir string) (string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return "", err
-	}
-	if len(entries) != 1 || !entries[0].IsDir() {
-		return dir, nil // unwrapped archive
-	}
-	return filepath.Join(dir, entries[0].Name()), nil
 }
 
 // checksumFor finds file's SHA-256 in a checksum list ("<sum>  <file>" lines).

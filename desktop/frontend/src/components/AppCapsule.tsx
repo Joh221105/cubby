@@ -20,8 +20,10 @@ export function AppCapsule({
       <button type="button" className="capsule__open" onClick={() => onOpen(app)} aria-label={`Open ${app.name}`}>
         <AppArt app={app} variant={shape} />
       </button>
-      {app.status !== "ready" && (
+      {app.status !== "ready" ? (
         <span className={`badge badge--${app.status}`}>{statusLabels[app.status]}</span>
+      ) : (
+        app.update && <span className="badge badge--update">Update</span>
       )}
       <div className="capsule__hover">
         <PlayButton app={app} size="small" onPlay={onPlay} />

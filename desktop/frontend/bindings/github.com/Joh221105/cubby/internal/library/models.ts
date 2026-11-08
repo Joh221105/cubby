@@ -58,6 +58,13 @@ export interface App {
     "screenshots": string[] | null;
     "readme"?: string;
     "repo"?: string;
+
+    /**
+     * For GitHub apps, from the last update check: a newer commit, or that
+     * the user can no longer reach the repository.
+     */
+    "update"?: Update | null;
+    "accessLost": boolean;
 }
 
 /**
@@ -109,11 +116,85 @@ export interface ImportResult {
 }
 
 /**
+ * Review is what the user sees before anything from GitHub runs: who
+ * publishes the app and exactly what it will run.
+ */
+export interface Review {
+    "id": string;
+    "appId": string;
+    "name": string;
+    "version": string;
+    "summary": string;
+
+    /**
+     * the repository owner, verified by GitHub
+     */
+    "publisher": string;
+
+    /**
+     * owner/repo
+     */
+    "repo": string;
+    "url": string;
+
+    /**
+     * the tag or branch resolved
+     */
+    "ref": string;
+    "commit": string;
+    "private": boolean;
+    "runtime": string;
+    "network": string;
+
+    /**
+     * Setup and Launch describe what will run, in order, on this platform.
+     */
+    "setup": string[] | null;
+    "launch": string;
+
+    /**
+     * NAME=value
+     */
+    "env": string[] | null;
+
+    /**
+     * For updates: the version being replaced and what changed.
+     */
+    "update": boolean;
+    "fromVersion"?: string;
+    "changes": string[] | null;
+
+    /**
+     * Diagnostics are the manifest's warnings (errors stop the review).
+     */
+    "diagnostics": manifest$0.Diagnostics;
+}
+
+/**
  * Source is where an app's current version came from.
  */
 export interface Source {
+    /**
+     * "folder" or "github"
+     */
     "kind": string;
     "label": string;
+
+    /**
+     * For GitHub apps: the repository, the ref it follows (empty for the
+     * latest release or default branch), the commit installed, and whether
+     * the repository is private.
+     */
+    "repo"?: string;
+    "ref"?: string;
+    "commit"?: string;
+    "private": boolean;
+
+    /**
+     * ShareLink installs the app in Cubby; URL is its GitHub page.
+     */
+    "shareLink"?: string;
+    "url"?: string;
 }
 
 /**
@@ -148,3 +229,11 @@ export enum Status {
     StatusInstalling = "installing",
     StatusSetupFailed = "setup-failed",
 };
+
+/**
+ * Update is a newer commit of an installed GitHub app.
+ */
+export interface Update {
+    "ref": string;
+    "commit": string;
+}

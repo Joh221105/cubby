@@ -47,6 +47,12 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 | D-037 | Web apps open in a window of their own, shown by a separate viewer process | Accepted | 2026-11-07 |
 | D-038 | Each app gets the same port on every launch when it's free | Proposed | 2026-11-07 |
 | D-039 | Cubby's icon is a cubbyhole shelf, drawn as SVG | Accepted | 2026-11-07 |
+| D-040 | Private installs use a Cubby GitHub App with device-flow sign-in | Accepted | 2026-11-07 |
+| D-041 | GitHub apps are downloaded and validated into staging, and install only after a review | Proposed | 2026-11-07 |
+| D-042 | Without a ref, Cubby follows the latest release, else the default branch | Proposed | 2026-11-07 |
+| D-043 | The sign-in lives in the OS keychain; `CUBBY_GITHUB_TOKEN` overrides it for scripts | Proposed | 2026-11-07 |
+| D-044 | Update and access checks run at startup and every 6 hours, kept in memory | Proposed | 2026-11-07 |
+| D-045 | `cubby://install` links, with Cubby running as a single instance | Proposed | 2026-11-07 |
 
 ## Template
 
@@ -454,3 +460,63 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 - **John's reasons:** Asked for an icon for Cubby.
 - **Drafted by Claude, confirm:** It says "a place to keep your apps" at a glance and uses the app's own palette.
 - **Revisit if:** The product name changes (an open question in the spec).
+
+## D-040: Private installs use a Cubby GitHub App with device-flow sign-in
+
+- **Status:** Accepted · 2026-11-07
+- **Context:** M5 installs apps from private repositories, which needs a GitHub sign-in. A desktop app can't keep a client secret, and a broad token would let Cubby read every repository a user can see.
+- **Options considered:** A classic OAuth App with the `repo` scope; a GitHub App with read-only Contents and Metadata; personal access tokens pasted in by hand.
+- **Decision:** A Cubby GitHub App with Contents and Metadata read-only and Device Flow enabled. Users sign in with a one-time code on github.com (no password, no client secret). Its tokens last 8 hours and renew with a refresh token that rotates on every use. The client ID is public and set at build time (`-ldflags`), or with `CUBBY_GITHUB_CLIENT_ID`; builds without one still install public apps. A token reaches only repositories where both the user and the App have access, so sharing privately means inviting a collaborator and installing the App on the repository.
+- **John's reasons:** Went with the recommendation to proceed with M5 on a GitHub App.
+- **Drafted by Claude, confirm:** It's the least access that works: read-only, per-repository, and short-lived, where an OAuth `repo` token is read-write on everything. The "not found" errors are mapped to what to do: sign in, or ask the owner for an invite and the App.
+- **Revisit if:** Owners find installing the App on each repository too much friction for sharing; then reconsider an OAuth App with a narrower scope, if GitHub adds one.
+
+## D-041: GitHub apps are downloaded and validated into staging, and install only after a review
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** Installing from GitHub runs someone else's setup and launch commands on the user's machine.
+- **Options considered:** Install straight away like a local folder; show the manifest before downloading (from the API); download and validate first, then review.
+- **Decision:** Cubby downloads the commit's tarball into `staging/<id>`, validates its `cubby.toml`, and shows a review: the publisher as GitHub reports it, public or private, the exact commit, runtime, network use, every setup step, the launch command, and environment variables. Nothing runs until Install; Cancel deletes the download, and unreviewed downloads older than a day are cleared when the library opens. Updates get the same review plus a list of what changes (commands, network, runtimes, environment). Installing a repository whose app ID matches an app from a different source says it will replace that app.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** Validating before the review means the review shows exactly what will install, from the files that will be copied, not from a separate API read that could differ. The replacement warning stops another publisher from quietly taking over an app by reusing its ID.
+- **Revisit if:** Signed bundles (M7) arrive; the review should then show the signature too.
+
+## D-042: Without a ref, Cubby follows the latest release, else the default branch
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** `github:owner/repo` doesn't say which version to install, and update checks need something to follow.
+- **Options considered:** Always the default branch; always the latest release; release first, then the default branch.
+- **Decision:** With no `@ref`, Cubby installs the latest release, or the default branch's head if there are no releases, and update checks follow the same rule. An explicit `@tag`, `@branch`, or `@sha` is remembered and followed instead. Every install records the exact commit.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** Releases are what publishers mean for others to use; small personal repositories often have none, so the branch fallback keeps them installable.
+- **Revisit if:** Publishers want pre-releases offered, or a repository's releases lag far behind its branch.
+
+## D-043: The sign-in lives in the OS keychain; `CUBBY_GITHUB_TOKEN` overrides it for scripts
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** The GitHub token and refresh token need storing somewhere both the desktop app and the CLI can reach.
+- **Options considered:** Cubby's SQLite database; a file in the data folder; the macOS Keychain and Windows Credential Manager.
+- **Decision:** The token is saved as JSON in the OS credential store (`go-keyring`, service "Cubby", account "github") and never in Cubby's database or logs. `CUBBY_GITHUB_TOKEN`, when set, is used instead and can't be signed out of, for CI and scripts. Tests use go-keyring's in-memory mock.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** The OS stores encrypt it and tie it to the user's login; a database row would be readable by any app that can read Cubby's folder.
+- **Revisit if:** A platform where Cubby runs has no usable credential store.
+
+## D-044: Update and access checks run at startup and every 6 hours, kept in memory
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** GitHub apps should show when an update is available, and when the user has lost access (the "revoked" state).
+- **Options considered:** Check only on demand; store check results in the database; check periodically and keep results in memory.
+- **Decision:** The desktop app checks every GitHub app 5 seconds after opening and every 6 hours, plus on "Check for updates" and after signing in. A newer commit shows an Update badge and a "Review update" banner; a "not found" shows that access was lost, while the installed copy keeps working. Network errors and rate limits keep the last result. Results aren't stored; they're cheap to recompute.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** Each check is two or three small API calls per app, well inside GitHub's limits even signed out. Keeping results in memory avoids stale "update available" rows after an update from the CLI.
+- **Revisit if:** Libraries get big enough that checks approach the unauthenticated rate limit (60 requests an hour).
+
+## D-045: `cubby://install` links, with Cubby running as a single instance
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** Sharing needs a link that opens Cubby's install review. On Windows, opening a link starts a new copy of the app with the link as an argument.
+- **Options considered:** Only share github.com links; a `cubby://` scheme handled by whichever copy starts; a `cubby://` scheme with a single running instance.
+- **Decision:** `cubby://install?repo=owner/repo[&ref=...]` is registered in the macOS Info.plist and the Windows installer. The main app runs as a single instance (Wails `SingleInstance`), so a second copy hands its link to the running one and quits; viewer processes are exempt. A link opens the review; it never installs by itself. A link that arrives before the UI loads is held until the UI asks for it. Share shows both the `cubby://` link and the GitHub URL, with a note on inviting collaborators for private repositories.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** Treating the link as "open the review" means a link from anywhere can't run anything without the user reading and accepting it.
+- **Revisit if:** Links need to work for people without Cubby installed; then add a small web page that redirects to `cubby://` and explains how to get Cubby.

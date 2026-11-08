@@ -24,11 +24,24 @@ func main() {
 	}
 
 	library := &LibraryService{}
+	gh := &GitHubService{library: library}
 	app := application.New(application.Options{
 		Name:        "Cubby",
 		Description: "A launcher for your own local-first apps",
+		// Services start in order: GitHub needs the open library.
 		Services: []application.Service{
 			application.NewServiceWithOptions(library, application.ServiceOptions{Route: appFilesRoute}),
+			application.NewService(gh),
+		},
+		// Opening a cubby:// link while Cubby runs starts a second copy
+		// (on Windows), which hands the link over and quits.
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: "dev.john.cubby",
+			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
+				for _, arg := range data.Args {
+					gh.openInstallLink(arg)
+				}
+			},
 		},
 		ShouldQuit: library.confirmQuit,
 		Assets: application.AssetOptions{
@@ -54,6 +67,10 @@ func main() {
 	})
 	window.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {
 		library.importDropped(e.Context().DroppedFiles())
+	})
+	gh.window = window
+	app.Event.OnApplicationEvent(events.Common.ApplicationLaunchedWithUrl, func(e *application.ApplicationEvent) {
+		gh.openInstallLink(e.Context().URL())
 	})
 
 	if err := app.Run(); err != nil {

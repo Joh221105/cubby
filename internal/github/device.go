@@ -1,0 +1,201 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+// ClientID is the Cubby GitHub App's client ID, which is public. Builds set
+// it with -ldflags "-X github.com/Joh221105/cubby/internal/github.ClientID=...";
+// CUBBY_GITHUB_CLIENT_ID overrides it.
+var ClientID = ""
+
+// ConfiguredClientID returns the client ID to sign in with, or "" if this
+// build has none.
+func ConfiguredClientID() string {
+	if id := os.Getenv("CUBBY_GITHUB_CLIENT_ID"); id != "" {
+		return id
+	}
+	return ClientID
+}
+
+// Errors that end a sign-in.
+var (
+	ErrCodeExpired  = errors.New("the sign-in code expired before it was entered; start again")
+	ErrAccessDenied = errors.New("sign-in was canceled on GitHub")
+)
+
+// DeviceFlow signs a user in with GitHub's device flow: Cubby shows a short
+// code, the user enters it on github.com, and GitHub hands Cubby a token.
+// Cubby never sees a password, and no client secret is involved, which a
+// desktop app couldn't keep secret anyway.
+type DeviceFlow struct {
+	ClientID string
+	Web      string // e.g. https://github.com
+	HTTP     *http.Client
+}
+
+// NewDeviceFlow returns a flow for github.com, or for the URL in
+// CUBBY_GITHUB_WEB_URL, which tests point at a local server.
+func NewDeviceFlow(clientID string) *DeviceFlow {
+	web := os.Getenv("CUBBY_GITHUB_WEB_URL")
+	if web == "" {
+		web = "https://github.com"
+	}
+	return &DeviceFlow{ClientID: clientID, Web: strings.TrimSuffix(web, "/"), HTTP: http.DefaultClient}
+}
+
+// DeviceCode is what the user needs to finish signing in on GitHub.
+type DeviceCode struct {
+	DeviceCode      string `json:"device_code"`
+	UserCode        string `json:"user_code"` // e.g. "WDJB-MJHT"
+	VerificationURI string `json:"verification_uri"`
+	ExpiresIn       int    `json:"expires_in"` // seconds
+	Interval        int    `json:"interval"`   // seconds between polls
+}
+
+// Token is a user access token and the refresh token that renews it. Expiry
+// and RefreshExpiry are zero for tokens that don't expire.
+type Token struct {
+	Access        string    `json:"access"`
+	Refresh       string    `json:"refresh,omitempty"`
+	Expiry        time.Time `json:"expiry"`
+	RefreshExpiry time.Time `json:"refreshExpiry"`
+}
+
+// Start asks GitHub for a code for the user to enter.
+func (f *DeviceFlow) Start(ctx context.Context) (DeviceCode, error) {
+	var code DeviceCode
+	err := f.post(ctx, "/login/device/code", url.Values{"client_id": {f.ClientID}}, &code)
+	if err == nil && code.DeviceCode == "" {
+		err = errors.New("GitHub didn't return a sign-in code")
+	}
+	return code, err
+}
+
+// Wait polls until the user has entered the code, then returns their token.
+// It follows GitHub's rules: never faster than the given interval, five
+// seconds slower after each slow_down.
+func (f *DeviceFlow) Wait(ctx context.Context, code DeviceCode) (Token, error) {
+	interval := time.Duration(code.Interval) * time.Second
+	deadline := time.Now().Add(time.Duration(code.ExpiresIn) * time.Second)
+	for {
+		select {
+		case <-ctx.Done():
+			return Token{}, ctx.Err()
+		case <-time.After(interval):
+		}
+		if code.ExpiresIn > 0 && time.Now().After(deadline) {
+			return Token{}, ErrCodeExpired
+		}
+		resp, err := f.requestToken(ctx, url.Values{
+			"client_id":   {f.ClientID},
+			"device_code": {code.DeviceCode},
+			"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
+		})
+		if err != nil {
+			return Token{}, err
+		}
+		switch resp.Error {
+		case "":
+			return resp.token(time.Now()), nil
+		case "authorization_pending":
+		case "slow_down":
+			interval += 5 * time.Second
+			if resp.Interval > 0 {
+				interval = time.Duration(resp.Interval) * time.Second
+			}
+		case "expired_token", "token_expired":
+			return Token{}, ErrCodeExpired
+		case "access_denied":
+			return Token{}, ErrAccessDenied
+		default:
+			return Token{}, resp.err()
+		}
+	}
+}
+
+// Refresh exchanges a refresh token for a new token. GitHub retires the old
+// refresh token, so the caller must keep the new one.
+func (f *DeviceFlow) Refresh(ctx context.Context, refresh string) (Token, error) {
+	resp, err := f.requestToken(ctx, url.Values{
+		"client_id":     {f.ClientID},
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {refresh},
+	})
+	if err != nil {
+		return Token{}, err
+	}
+	if resp.Error != "" {
+		return Token{}, resp.err()
+	}
+	return resp.token(time.Now()), nil
+}
+
+// tokenResponse is GitHub's answer from the token endpoint. Errors come back
+// with status 200 and an error field.
+type tokenResponse struct {
+	AccessToken           string `json:"access_token"`
+	RefreshToken          string `json:"refresh_token"`
+	ExpiresIn             int    `json:"expires_in"`
+	RefreshTokenExpiresIn int    `json:"refresh_token_expires_in"`
+	Interval              int    `json:"interval"`
+	Error                 string `json:"error"`
+	ErrorDescription      string `json:"error_description"`
+}
+
+func (r tokenResponse) token(now time.Time) Token {
+	t := Token{Access: r.AccessToken, Refresh: r.RefreshToken}
+	if r.ExpiresIn > 0 {
+		t.Expiry = now.Add(time.Duration(r.ExpiresIn) * time.Second)
+	}
+	if r.RefreshTokenExpiresIn > 0 {
+		t.RefreshExpiry = now.Add(time.Duration(r.RefreshTokenExpiresIn) * time.Second)
+	}
+	return t
+}
+
+func (r tokenResponse) err() error {
+	if r.Error == "device_flow_disabled" {
+		return errors.New("GitHub sign-in isn't enabled for Cubby's GitHub App (turn on Device Flow in its settings)")
+	}
+	if r.ErrorDescription != "" {
+		return fmt.Errorf("GitHub sign-in failed: %s", r.ErrorDescription)
+	}
+	return fmt.Errorf("GitHub sign-in failed: %s", r.Error)
+}
+
+func (f *DeviceFlow) requestToken(ctx context.Context, form url.Values) (tokenResponse, error) {
+	var resp tokenResponse
+	err := f.post(ctx, "/login/oauth/access_token", form, &resp)
+	return resp, err
+}
+
+func (f *DeviceFlow) post(ctx context.Context, path string, form url.Values, v any) error {
+	if f.ClientID == "" {
+		return errors.New("GitHub sign-in isn't set up in this build of Cubby")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.Web+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "Cubby")
+	resp, err := f.HTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("reaching GitHub: %w", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck // read-only
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GitHub sign-in answered %s", resp.Status)
+	}
+	return json.NewDecoder(resp.Body).Decode(v)
+}

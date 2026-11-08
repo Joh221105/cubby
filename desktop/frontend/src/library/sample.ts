@@ -1,13 +1,15 @@
 // A made-up library for designing the UI in a browser (`npm run dev`).
 // It is only loaded in development, never in the desktop app.
 import type { LibraryClient } from "./client";
-import type { Library, LibraryApp } from "./types";
+import type { GitHubAccount, Library, LibraryApp, Review, ReviewOutcome } from "./types";
 import { pressPlay } from "./view";
 
 /**
  * A client backed by the sample library. Play, Stop, favorites, and
  * collections change it in memory; Add app always fails with sample errors,
- * so the error panel can be designed.
+ * so the error panel can be designed. GitHub installs work for any
+ * repository; ones named "private" need a sign-in, and ones named "secret"
+ * say the account has no access.
  */
 export function sampleClient(now: number): LibraryClient {
   let library = sampleLibrary(now);
@@ -19,6 +21,21 @@ export function sampleClient(now: number): LibraryClient {
   };
   const press = async (id: string) => updateApp(id, (app) => pressPlay(app, Date.now()));
   const collectionName = (id: number) => library.collections.find((c) => c.id === id)?.name ?? "";
+  let account: GitHubAccount = { available: true, signedIn: false, login: "" };
+  const reviews = new Map<string, Review>();
+  const prepare = async (ref: string, update?: LibraryApp): Promise<ReviewOutcome> => {
+    await delay(700);
+    const repo = ref.replace(/^(github:|https?:\/\/)?(github\.com\/)?/, "").replace(/@.*$/, "");
+    if (repo.includes("secret")) {
+      return failed(account.signedIn ? noAccess : needsSignIn, !account.signedIn);
+    }
+    if (repo.includes("private") && !account.signedIn) {
+      return failed(needsSignIn, true);
+    }
+    const review = sampleReview(repo, update);
+    reviews.set(review.id, review);
+    return { kind: "review", review };
+  };
 
   return {
     load: async () => library,
@@ -80,6 +97,107 @@ export function sampleClient(now: number): LibraryClient {
       return () => listeners.delete(listener);
     },
     onDropImport: () => () => undefined,
+    copyText: (text) => navigator.clipboard.writeText(text),
+
+    account: async () => account,
+    startSignIn: async () => ({ userCode: "WDJB-MJHT", verificationUri: "https://github.com/login/device", expiresIn: 900 }),
+    async finishSignIn() {
+      await delay(4000);
+      account = { available: true, signedIn: true, login: "john" };
+      return account;
+    },
+    cancelSignIn: async () => undefined,
+    async signOut() {
+      account = { available: true, signedIn: false, login: "" };
+    },
+    prepareGitHub: (ref) => prepare(ref),
+    async prepareUpdate(appId) {
+      const app = library.apps.find((a) => a.id === appId);
+      return app?.update && app.source.github ? prepare(app.source.github.repo, app) : { kind: "up-to-date" };
+    },
+    async install(reviewId) {
+      const review = reviews.get(reviewId);
+      reviews.delete(reviewId);
+      if (!review) {
+        return { kind: "failed", message: "that install was canceled or already done; start again", diagnostics: [] };
+      }
+      await delay(500);
+      const existing = library.apps.find((a) => a.id === review.appId);
+      const installed: LibraryApp = {
+        runtime: "python",
+        favorite: false,
+        collections: [],
+        addedAt: Date.now(),
+        screenshotUrls: [],
+        ...existing,
+        id: review.appId,
+        name: review.name,
+        version: review.version,
+        summary: review.summary,
+        network: review.network,
+        status: "ready",
+        update: undefined,
+        accessLost: false,
+        source: { kind: "github", label: review.repo, github: githubSource(review.repo, review.private, review.commit) },
+      };
+      library = { ...library, apps: existing ? library.apps.map((a) => (a.id === review.appId ? installed : a)) : [...library.apps, installed] };
+      changed();
+      return { kind: "added", app: installed, unchanged: false, warnings: [] };
+    },
+    discard: async (reviewId) => void reviews.delete(reviewId),
+    checkForUpdates: () => delay(600),
+    onInstallLink: () => () => undefined,
+    takeInstallLink: async () => "",
+  };
+}
+
+const needsSignIn = "this repository isn't public. If it's private, sign in to GitHub to install it";
+const noAccess =
+  "your GitHub account can't see this repository. If it's private, ask the owner to invite you as a collaborator and to install the Cubby GitHub App on it";
+
+function failed(message: string, needsSignIn: boolean): ReviewOutcome {
+  return { kind: "failed", message, diagnostics: [], needsSignIn };
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function githubSource(repo: string, isPrivate: boolean, commit: string): NonNullable<LibraryApp["source"]["github"]> {
+  return {
+    repo,
+    ref: "",
+    commit,
+    private: isPrivate,
+    shareLink: `cubby://install?repo=${encodeURIComponent(repo)}`,
+    url: `https://github.com/${repo}`,
+  };
+}
+
+function sampleReview(repo: string, update?: LibraryApp): Review {
+  const [owner = "someone", name = "app"] = repo.split("/");
+  const title = name.replace(/[-_]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  return {
+    id: Math.random().toString(36).slice(2),
+    appId: update?.id ?? `dev.${owner}.${name}`,
+    name: update?.name ?? title,
+    version: update ? "0.5.0" : "1.0.0",
+    summary: update?.summary ?? "An app from GitHub",
+    publisher: owner,
+    repo,
+    url: `https://github.com/${repo}`,
+    ref: update ? "v0.5.0" : "v1.0.0",
+    commit: "4f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+    private: repo.includes("private"),
+    runtime: "Python 3.12 with Node 24",
+    network: "none",
+    setup: ["Create a Python 3.12 environment and install requirements.txt", "cd frontend && npm ci && npm run build"],
+    launch: "python -m uvicorn app.main:app --port $CUBBY_PORT",
+    env: ["COURSE_DB=$CUBBY_DATA_DIR/course.db"],
+    update: Boolean(update),
+    fromVersion: update?.version,
+    changes: update ? ["Network use changes from none to optional", "New environment variable API_URL: https://example.com"] : [],
+    warnings: [],
   };
 }
 
@@ -118,6 +236,7 @@ export function sampleLibrary(now: number): Library {
     addedAt: now - 30 * DAY,
     screenshotUrls: [],
     readmePath: "README.md",
+    accessLost: false,
     ...a,
   });
 
@@ -130,7 +249,8 @@ export function sampleLibrary(now: number): Library {
         runtime: "node",
         favorite: true,
         collections: ["Games"],
-        source: { kind: "github", label: "john/serve" },
+        source: { kind: "github", label: "john/serve", github: githubSource("john/serve", false, "9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c") },
+        update: { ref: "v0.5.0", commit: "4f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39" },
         lastLaunchedAt: now - 2 * HOUR,
       }),
       app({
@@ -142,6 +262,11 @@ export function sampleLibrary(now: number): Library {
         collections: ["Learning"],
         network: "none",
         lastLaunchedAt: now - 1 * DAY,
+        source: {
+          kind: "github",
+          label: "john/textbook",
+          github: githubSource("john/textbook", true, "0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b"),
+        },
       }),
       app({
         id: "dev.john.dashboard",

@@ -49,9 +49,17 @@ type Version struct {
 	Version     string
 	ContentHash string
 	Source      SourceKind
-	SourcePath  string
+	SourcePath  string // for folder and file imports
 	ImportedAt  time.Time
 	SetupStatus SetupStatus
+
+	// For GitHub imports: "owner/repo", the commit installed, the ref the
+	// user asked for ("" for the latest release or default branch), and
+	// whether the repository was private.
+	Repo      string
+	CommitSHA string
+	SourceRef string
+	Private   bool
 }
 
 // RecordImport makes v the current version of the app, adding the app and
@@ -80,9 +88,11 @@ func (s *Store) RecordImport(ctx context.Context, name string, v Version) (Versi
 	switch {
 	case created:
 		res, err := tx.ExecContext(ctx, `
-			INSERT INTO versions (app_id, version, content_hash, source_kind, source_path, imported_at, setup_status)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			v.AppID, v.Version, v.ContentHash, v.Source, v.SourcePath, v.ImportedAt.UnixMilli(), v.SetupStatus)
+			INSERT INTO versions (app_id, version, content_hash, source_kind, source_path, imported_at, setup_status,
+				repo, commit_sha, source_ref, source_private)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			v.AppID, v.Version, v.ContentHash, v.Source, nullString(v.SourcePath), v.ImportedAt.UnixMilli(), v.SetupStatus,
+			nullString(v.Repo), nullString(v.CommitSHA), nullString(v.SourceRef), v.Private)
 		if err != nil {
 			return Version{}, false, fmt.Errorf("recording version %s of %s: %w", v.Version, v.AppID, err)
 		}
@@ -143,11 +153,13 @@ func (s *Store) App(ctx context.Context, id string) (App, error) {
 	return app, err
 }
 
-const versionColumns = `id, app_id, version, content_hash, source_kind, source_path, imported_at, setup_status`
+const versionColumns = `id, app_id, version, content_hash, source_kind, source_path, imported_at, setup_status,
+	repo, commit_sha, source_ref, source_private`
 
 const appQuery = `
 	SELECT a.id, a.name, a.favorite, a.added_at,
-		v.id, v.app_id, v.version, v.content_hash, v.source_kind, v.source_path, v.imported_at, v.setup_status
+		v.id, v.app_id, v.version, v.content_hash, v.source_kind, v.source_path, v.imported_at, v.setup_status,
+		v.repo, v.commit_sha, v.source_ref, v.source_private
 	FROM apps a JOIN versions v ON v.id = a.current_version_id`
 
 // scanner is a *sql.Row or *sql.Rows.
@@ -171,13 +183,14 @@ func scanApp(row scanner) (App, error) {
 // columns in versionColumns order.
 func scanVersionInto(row scanner, prefix ...any) (Version, error) {
 	var v Version
-	var sourcePath sql.NullString
+	var sourcePath, repo, commit, ref sql.NullString
 	var importedAt int64
-	dest := slices.Concat(prefix, []any{&v.ID, &v.AppID, &v.Version, &v.ContentHash, &v.Source, &sourcePath, &importedAt, &v.SetupStatus})
+	dest := slices.Concat(prefix, []any{&v.ID, &v.AppID, &v.Version, &v.ContentHash, &v.Source, &sourcePath, &importedAt,
+		&v.SetupStatus, &repo, &commit, &ref, &v.Private})
 	if err := row.Scan(dest...); err != nil {
 		return Version{}, err
 	}
-	v.SourcePath = sourcePath.String
+	v.SourcePath, v.Repo, v.CommitSHA, v.SourceRef = sourcePath.String, repo.String, commit.String, ref.String
 	v.ImportedAt = time.UnixMilli(importedAt)
 	return v, nil
 }

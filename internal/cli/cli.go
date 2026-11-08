@@ -19,9 +19,10 @@ var Version = "dev"
 var errReported = errors.New("failure already reported")
 
 // Run executes cubby with args and returns the process exit code.
-func Run(args []string, stdout, stderr io.Writer) int {
+func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	root := newRootCmd()
 	root.SetArgs(args)
+	root.SetIn(stdin)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 	if err := root.Execute(); err != nil {
@@ -41,6 +42,6 @@ func newRootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newInitCmd(), newValidateCmd(), newImportCmd())
+	root.AddCommand(newInitCmd(), newValidateCmd(), newImportCmd(), newLoginCmd(), newLogoutCmd())
 	return root
 }

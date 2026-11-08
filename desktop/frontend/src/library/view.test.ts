@@ -20,6 +20,7 @@ function app(overrides: Partial<LibraryApp> & Pick<LibraryApp, "id" | "name">): 
     collections: [],
     network: "",
     source: { kind: "folder", label: "" },
+    accessLost: false,
     addedAt: 0,
     screenshotUrls: [],
     readmePath: undefined,

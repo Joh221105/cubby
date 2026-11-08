@@ -9,16 +9,18 @@ export function Home({
   onOpen,
   onPlay,
   onAddApp,
+  onAddFromGitHub,
 }: {
   apps: LibraryApp[];
   onOpen: (app: LibraryApp) => void;
   onPlay: (app: LibraryApp) => void;
   onAddApp: () => void;
+  onAddFromGitHub: () => void;
 }) {
   const [order, setOrder] = useState<SortOrder>("name");
 
   if (apps.length === 0) {
-    return <EmptyLibrary onAddApp={onAddApp} />;
+    return <EmptyLibrary onAddApp={onAddApp} onAddFromGitHub={onAddFromGitHub} />;
   }
 
   const recent = recentApps(apps, 6);
@@ -60,7 +62,7 @@ export function Home({
   );
 }
 
-function EmptyLibrary({ onAddApp }: { onAddApp: () => void }) {
+function EmptyLibrary({ onAddApp, onAddFromGitHub }: { onAddApp: () => void; onAddFromGitHub: () => void }) {
   return (
     <section className="empty" aria-labelledby="empty-title">
       <h2 id="empty-title">Your library is empty</h2>
@@ -68,9 +70,14 @@ function EmptyLibrary({ onAddApp }: { onAddApp: () => void }) {
         Add any folder with a <code>cubby.toml</code> at its root. Cubby copies it into your library, so
         the original can keep changing.
       </p>
-      <button type="button" className="play play--play play--large" onClick={onAddApp}>
-        Add app
-      </button>
+      <div className="empty__actions">
+        <button type="button" className="play play--play play--large" onClick={onAddApp}>
+          Add a folder
+        </button>
+        <button type="button" className="button button--large" onClick={onAddFromGitHub}>
+          Install from GitHub
+        </button>
+      </div>
       <p className="empty__hint">
         Or from a terminal: <code>cubby import path/to/app</code>
       </p>

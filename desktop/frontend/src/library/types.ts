@@ -31,7 +31,7 @@ export interface LibraryApp {
   /** Names of the collections the app is in. */
   collections: string[];
   network: Network;
-  source: { kind: SourceKind; label: string };
+  source: AppSource;
   /** Unix milliseconds. */
   addedAt: number;
   lastLaunchedAt?: number;
@@ -48,6 +48,28 @@ export interface LibraryApp {
   /** The README's path in the app, if it has one; its links and images are relative to it. */
   readmePath?: string;
   repo?: string;
+  /** A newer commit on GitHub, from the last update check. */
+  update?: { ref: string; commit: string };
+  /** The user can no longer reach the app's GitHub repository. */
+  accessLost: boolean;
+}
+
+/** Where an app's current version came from. */
+export interface AppSource {
+  kind: SourceKind;
+  /** A folder path or owner/repo. */
+  label: string;
+  /** For GitHub apps. */
+  github?: {
+    repo: string;
+    /** The ref it follows; "" for the latest release or default branch. */
+    ref: string;
+    commit: string;
+    private: boolean;
+    /** A cubby:// link that installs the app. */
+    shareLink: string;
+    url: string;
+  };
 }
 
 export interface Collection {
@@ -79,3 +101,52 @@ export type AddAppOutcome =
   | { kind: "canceled" }
   | { kind: "added"; app: LibraryApp; unchanged: boolean; warnings: Diagnostic[] }
   | { kind: "failed"; message: string; diagnostics: Diagnostic[] };
+
+/** What installing or updating an app from GitHub will do. Nothing runs until the user accepts. */
+export interface Review {
+  id: string;
+  appId: string;
+  name: string;
+  version: string;
+  summary: string;
+  /** The repository owner, as GitHub reports it. */
+  publisher: string;
+  /** owner/repo */
+  repo: string;
+  url: string;
+  /** The tag or branch it resolved to. */
+  ref: string;
+  commit: string;
+  private: boolean;
+  runtime: string;
+  network: Network;
+  setup: string[];
+  launch: string;
+  /** NAME=value */
+  env: string[];
+  update: boolean;
+  fromVersion?: string;
+  /** For updates and replacements: what changes. */
+  changes: string[];
+  warnings: Diagnostic[];
+}
+
+export type ReviewOutcome =
+  | { kind: "review"; review: Review }
+  | { kind: "failed"; message: string; diagnostics: Diagnostic[]; needsSignIn: boolean }
+  | { kind: "up-to-date" };
+
+export interface GitHubAccount {
+  /** False in builds without GitHub sign-in; public apps still install. */
+  available: boolean;
+  signedIn: boolean;
+  login: string;
+}
+
+/** What the user enters on GitHub to sign in. */
+export interface SignInCode {
+  userCode: string;
+  verificationUri: string;
+  /** Seconds. */
+  expiresIn: number;
+}

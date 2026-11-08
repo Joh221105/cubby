@@ -66,23 +66,6 @@ func TestNodeWithAnUnknownMajorVersion(t *testing.T) {
 	}
 }
 
-func TestExtractRefusesEntriesOutsideTheFolder(t *testing.T) {
-	for _, name := range []string{"../evil", "a/../../evil", "/etc/evil"} {
-		if _, err := within(t.TempDir(), name); err == nil {
-			t.Errorf("within(%q) succeeded", name)
-		}
-	}
-	if got, err := within("/dst", "node-v24/bin/node"); err != nil || got != filepath.Join("/dst", "node-v24", "bin", "node") {
-		t.Errorf("within(node-v24/bin/node) = %q, %v", got, err)
-	}
-
-	archive := filepath.Join(t.TempDir(), "evil.tar.gz")
-	writeTarGz(t, archive, map[string]string{"../escaped": "x"})
-	if err := extract(archive, "evil.tar.gz", filepath.Join(t.TempDir(), "out")); err == nil {
-		t.Error("extracting an escaping archive succeeded")
-	}
-}
-
 func TestNewer(t *testing.T) {
 	for _, c := range []struct {
 		a, b string

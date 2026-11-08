@@ -10,5 +10,7 @@ export type {
     Collection,
     Exit,
     ImportResult,
-    Source
+    Review,
+    Source,
+    Update
 } from "./models.js";

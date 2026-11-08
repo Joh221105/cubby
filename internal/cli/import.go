@@ -13,12 +13,18 @@ import (
 )
 
 func newImportCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "import <path>",
+	var yes bool
+	cmd := &cobra.Command{
+		Use:   "import <path | github:owner/repo[@ref]>",
 		Short: "Add an app to your library",
 		Long: `Import copies the app at path (its folder, or the cubby.toml inside it) into
 your library as a new version. Importing code that hasn't changed does nothing,
-and the previous version is kept.`,
+and the previous version is kept.
+
+It also installs apps from GitHub, given github:owner/repo, a github.com URL,
+or a cubby:// install link. Cubby picks the latest release, or the default
+branch if there are none; add @tag, @branch, or @commit to choose. It shows what
+the app will run and asks before installing.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			ctx := cmd.Context()
@@ -31,6 +37,9 @@ and the previous version is kept.`,
 				return err
 			}
 			defer func() { err = errors.Join(err, lib.Close()) }()
+			if isGitHubRef(args[0]) {
+				return importGitHub(cmd, lib, args[0], yes)
+			}
 
 			result, err := lib.Import(ctx, args[0])
 			out := cmd.OutOrStdout()
@@ -61,6 +70,8 @@ and the previous version is kept.`,
 			return waitForSetup(cmd, lib, app.ID)
 		},
 	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "install from GitHub without asking")
+	return cmd
 }
 
 // waitForSetup waits for an imported app's setup, which downloads toolchains

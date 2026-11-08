@@ -1,20 +1,29 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { GitHubAccount } from "../library/types";
 import type { SidebarGroup } from "../library/view";
 import { AppArt } from "./AppArt";
 
-/** The left column: Home, then favorites and every app. */
+/** The left column: Home, then favorites and every app, then adding apps and the GitHub account. */
 export function Sidebar({
   groups,
   selectedId,
   onSelect,
   onHome,
-  onAddApp,
+  onAddFolder,
+  onAddFromGitHub,
+  account,
+  onSignIn,
+  onSignOut,
 }: {
   groups: SidebarGroup[];
   selectedId: string | null;
   onSelect: (id: string) => void;
   onHome: () => void;
-  onAddApp: () => void;
+  onAddFolder: () => void;
+  onAddFromGitHub: () => void;
+  account: GitHubAccount | null;
+  onSignIn: () => void;
+  onSignOut: () => void;
 }) {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
 
@@ -67,6 +76,9 @@ export function Sidebar({
                         <AppArt app={app} variant="icon" />
                         <span className="row__name">{app.name}</span>
                         {app.status === "running" && <span className="row__state">Running</span>}
+                        {app.status !== "running" && app.update && (
+                          <span className="row__update" title="Update available" aria-label="Update available" />
+                        )}
                       </button>
                     </li>
                   ))}
@@ -78,10 +90,82 @@ export function Sidebar({
       </div>
 
       <div className="sidebar__footer">
-        <button type="button" className="sidebar__add" onClick={onAddApp}>
-          <span aria-hidden="true">+</span> Add app
-        </button>
+        <AddMenu onAddFolder={onAddFolder} onAddFromGitHub={onAddFromGitHub} />
+        {account?.available && (
+          <div className="account">
+            {account.signedIn ? (
+              <>
+                <span className="account__name" title="Signed in to GitHub">
+                  <GitHubMark /> {account.login || "Signed in"}
+                </span>
+                <button type="button" className="link-button" onClick={onSignOut}>
+                  Sign out
+                </button>
+              </>
+            ) : (
+              <button type="button" className="link-button account__signin" onClick={onSignIn}>
+                <GitHubMark /> Sign in to GitHub
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </nav>
+  );
+}
+
+/** "Add app", opening a menu: a folder on this computer, or GitHub. */
+function AddMenu({ onAddFolder, onAddFromGitHub }: { onAddFolder: () => void; onAddFromGitHub: () => void }) {
+  const [open, setOpen] = useState(false);
+  const menu = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const close = (event: MouseEvent | KeyboardEvent) => {
+      if (event instanceof KeyboardEvent ? event.key === "Escape" : !menu.current?.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", close);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", close);
+    };
+  }, [open]);
+
+  const choose = (action: () => void) => {
+    setOpen(false);
+    action();
+  };
+
+  return (
+    <div className="add-menu" ref={menu}>
+      {open && (
+        <div className="add-menu__list" role="menu">
+          <button type="button" role="menuitem" onClick={() => choose(onAddFolder)}>
+            From a folder…
+            <span>An app on this computer</span>
+          </button>
+          <button type="button" role="menuitem" onClick={() => choose(onAddFromGitHub)}>
+            From GitHub…
+            <span>A public or private repository</span>
+          </button>
+        </div>
+      )}
+      <button type="button" className="sidebar__add" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span aria-hidden="true">+</span> Add app
+      </button>
+    </div>
+  );
+}
+
+function GitHubMark() {
+  return (
+    <svg className="github-mark" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
+    </svg>
   );
 }

@@ -86,8 +86,14 @@ func TestValidateWithoutAManifest(t *testing.T) {
 
 func run(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	return runWithInput(t, "", args...)
+}
+
+// runWithInput runs cubby with input as what the user types.
+func runWithInput(t *testing.T, input string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
 	var out, errOut bytes.Buffer
-	code = Run(args, &out, &errOut)
+	code = Run(args, strings.NewReader(input), &out, &errOut)
 	return code, out.String(), errOut.String()
 }
 

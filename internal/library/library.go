@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Joh221105/cubby/internal/github"
 	"github.com/Joh221105/cubby/internal/layout"
 	"github.com/Joh221105/cubby/internal/manifest"
 	"github.com/Joh221105/cubby/internal/store"
@@ -41,6 +42,12 @@ type Library struct {
 	// manifests caches each installed version's manifest by folder. Versions
 	// never change once installed, so a cached manifest never goes stale.
 	manifests sync.Map
+
+	// GitHub installs (see github.go), guarded by mu.
+	gh       *github.Client
+	signedIn func() bool
+	pending  map[string]*pendingInstall // reviews waiting for an answer, by ID
+	updates  map[string]updateState     // the last update check, by app ID
 }
 
 // Open opens the library in l, creating it if needed. onChange, if not nil,
@@ -64,7 +71,10 @@ func Open(ctx context.Context, l layout.Layout, onChange func()) (*Library, erro
 		cancel:    cancel,
 		running:   make(map[string]*instance),
 		settingUp: make(map[int64]bool),
+		pending:   make(map[string]*pendingInstall),
+		updates:   make(map[string]updateState),
 	}
+	lib.cleanStaging()
 	if err := lib.reconcile(ctx); err != nil {
 		cancel()
 		return nil, errors.Join(err, db.Close())
@@ -134,6 +144,11 @@ type App struct {
 	Screenshots []string `json:"screenshots"`
 	Readme      string   `json:"readme,omitempty"`
 	Repo        string   `json:"repo,omitempty"`
+
+	// For GitHub apps, from the last update check: a newer commit, or that
+	// the user can no longer reach the repository.
+	Update     *Update `json:"update,omitempty"`
+	AccessLost bool    `json:"accessLost"`
 }
 
 // Status is what an app's Play button can do.
@@ -152,8 +167,18 @@ const (
 
 // Source is where an app's current version came from.
 type Source struct {
-	Kind  string `json:"kind"`
+	Kind  string `json:"kind"` // "folder" or "github"
 	Label string `json:"label"`
+	// For GitHub apps: the repository, the ref it follows (empty for the
+	// latest release or default branch), the commit installed, and whether
+	// the repository is private.
+	Repo    string `json:"repo,omitempty"`
+	Ref     string `json:"ref,omitempty"`
+	Commit  string `json:"commit,omitempty"`
+	Private bool   `json:"private"`
+	// ShareLink installs the app in Cubby; URL is its GitHub page.
+	ShareLink string `json:"shareLink,omitempty"`
+	URL       string `json:"url,omitempty"`
 }
 
 // Apps lists every app in the library, by name.
@@ -229,9 +254,11 @@ func (lib *Library) summarize(a store.App, h launchHistory) App {
 		Favorite:    a.Favorite,
 		Collections: []string{},
 		Screenshots: []string{},
-		Source:      Source{Kind: string(a.Current.Source), Label: displayPath(a.Current.SourcePath)},
+		Source:      source(a.Current),
 		AddedAt:     a.AddedAt.UnixMilli(),
 	}
+	state := lib.updateFor(a.ID)
+	app.Update, app.AccessLost = state.update, state.accessLost
 	if launched {
 		startedAt := last.StartedAt.UnixMilli()
 		app.LastLaunchedAt = &startedAt

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppPage, type AppPageActions } from "./components/AppPage";
 import { CommandPalette } from "./components/CommandPalette";
+import { InstallDialog, Modal, SignInPanel, type InstallStart } from "./components/GitHubInstall";
 import { Home } from "./components/Home";
 import { NoticeBanner, type Notice } from "./components/NoticeBanner";
 import { Sidebar } from "./components/Sidebar";
-import type { AddAppOutcome, LibraryApp } from "./library/types";
+import type { AddAppOutcome, GitHubAccount, LibraryApp } from "./library/types";
 import { errorMessage, useLibrary, type LoadState } from "./library/useLibrary";
 import { sidebarGroups } from "./library/view";
 import { useNow } from "./useNow";
@@ -18,6 +19,9 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [account, setAccount] = useState<GitHubAccount | null>(null);
+  const [install, setInstall] = useState<InstallStart | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
   const now = useNow();
   const main = useRef<HTMLElement>(null);
 
@@ -71,6 +75,20 @@ export default function App() {
   // Folders dropped on the window are imported by the Go side.
   useEffect(() => client?.onDropImport(showOutcome), [client, showOutcome]);
 
+  useEffect(() => {
+    void client?.account().then(setAccount).catch(() => undefined); // the sidebar just won't show the account
+  }, [client]);
+
+  // cubby://install links, including the one Cubby was opened with.
+  useEffect(() => {
+    if (!client) {
+      return;
+    }
+    const open = (ref: string) => setInstall({ kind: "ref", ref });
+    void client.takeInstallLink().then((ref) => ref && open(ref));
+    return client.onInstallLink(open);
+  }, [client]);
+
   const play = (app: LibraryApp) => {
     if (!client) {
       return;
@@ -95,6 +113,13 @@ export default function App() {
     }
   };
 
+  const signOut = () =>
+    client &&
+    void attempt("Couldn't sign out", async () => {
+      await client.signOut();
+      setAccount(await client.account());
+    });
+
   const pageActions: AppPageActions | undefined = client ? {
     onPlay: play,
     onOpenLog: (app) => void attempt(`Couldn't open ${app.name}'s log`, () => client.openLog(app.id)),
@@ -104,6 +129,9 @@ export default function App() {
     onRemoveFromCollection: (app, id) =>
       void attempt(`Couldn't change ${app.name}'s collections`, () => client.removeFromCollection(app.id, id)),
     onOpenExternal: (url) => void attempt("Couldn't open the link", () => client.openExternal(url)),
+    onReviewUpdate: (app) => setInstall({ kind: "update", appId: app.id, name: app.name }),
+    onCheckForUpdates: () => void attempt("Couldn't check for updates", () => client.checkForUpdates()),
+    onCopy: client.copyText,
     loadReadme: client.readme,
   } : undefined;
 
@@ -114,7 +142,11 @@ export default function App() {
         selectedId={selected ? selected.id : null}
         onSelect={setSelectedId}
         onHome={() => setSelectedId(null)}
-        onAddApp={addApp}
+        onAddFolder={addApp}
+        onAddFromGitHub={() => setInstall({ kind: "ref", ref: "" })}
+        account={account}
+        onSignIn={() => setSigningIn(true)}
+        onSignOut={signOut}
       />
 
       {/* Wails delivers folders dropped on this element to the Go side. */}
@@ -125,7 +157,8 @@ export default function App() {
           (selected && pageActions ? (
             <AppPage key={selected.id} app={selected} collections={collections} now={now} actions={pageActions} />
           ) : (
-            <Home apps={apps} onOpen={(app) => setSelectedId(app.id)} onPlay={play} onAddApp={addApp} />
+            <Home apps={apps} onOpen={(app) => setSelectedId(app.id)} onPlay={play} onAddApp={addApp}
+              onAddFromGitHub={() => setInstall({ kind: "ref", ref: "" })} />
           ))}
         <div className="drop-hint" aria-hidden="true">
           Drop an app folder to add it
@@ -138,6 +171,32 @@ export default function App() {
           <kbd>⌘K</kbd> find an app
         </span>
       </footer>
+
+      {client && install && (
+        <InstallDialog
+          client={client}
+          start={install}
+          onAccountChange={setAccount}
+          onDone={(outcome) => {
+            setInstall(null);
+            showOutcome(outcome);
+          }}
+          onClose={() => setInstall(null)}
+        />
+      )}
+
+      {client && signingIn && (
+        <Modal title="Sign in to GitHub" onClose={() => setSigningIn(false)}>
+          <SignInPanel
+            client={client}
+            onSignedIn={(a) => {
+              setAccount(a);
+              setSigningIn(false);
+            }}
+            onCancel={() => setSigningIn(false)}
+          />
+        </Modal>
+      )}
 
       {paletteOpen && (
         <CommandPalette

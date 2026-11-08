@@ -1,5 +1,5 @@
-import { Browser, Events } from "@wailsio/runtime";
-import { LibraryService } from "../../bindings/github.com/Joh221105/cubby/desktop";
+import { Browser, Clipboard, Events } from "@wailsio/runtime";
+import { GitHubService, LibraryService } from "../../bindings/github.com/Joh221105/cubby/desktop";
 import type * as goDesktop from "../../bindings/github.com/Joh221105/cubby/desktop/models";
 import type * as goLibrary from "../../bindings/github.com/Joh221105/cubby/internal/library/models";
 import type * as goManifest from "../../bindings/github.com/Joh221105/cubby/internal/manifest/models";
@@ -7,11 +7,14 @@ import type {
   AddAppOutcome,
   AppStatus,
   Diagnostic,
+  GitHubAccount,
   LastExit,
   Library,
   LibraryApp,
   Network,
+  ReviewOutcome,
   RuntimeKind,
+  SignInCode,
   SourceKind,
 } from "./types";
 
@@ -39,6 +42,26 @@ export interface LibraryClient {
   subscribe(listener: () => void): () => void;
   /** Calls listener with the result of each folder dropped on the window. */
   onDropImport(listener: (outcome: AddAppOutcome) => void): () => void;
+  copyText(text: string): Promise<void>;
+
+  // GitHub. Every install and update is prepared first: downloaded and
+  // reviewed, and only installed once the user accepts.
+  account(): Promise<GitHubAccount>;
+  /** Gets a code for the user to enter on GitHub; finishSignIn waits for them. */
+  startSignIn(): Promise<SignInCode>;
+  finishSignIn(): Promise<GitHubAccount>;
+  cancelSignIn(): Promise<void>;
+  signOut(): Promise<void>;
+  /** Downloads an app from owner/repo, a github.com URL, or a cubby:// link. */
+  prepareGitHub(ref: string): Promise<ReviewOutcome>;
+  prepareUpdate(appId: string): Promise<ReviewOutcome>;
+  install(reviewId: string): Promise<AddAppOutcome>;
+  discard(reviewId: string): Promise<void>;
+  checkForUpdates(): Promise<void>;
+  /** Calls listener with the repository of each cubby://install link opened. */
+  onInstallLink(listener: (ref: string) => void): () => void;
+  /** The install link Cubby was opened with, if the UI hasn't handled it yet. */
+  takeInstallLink(): Promise<string>;
 }
 
 let client: Promise<LibraryClient> | undefined;
@@ -96,6 +119,24 @@ const desktopClient: LibraryClient = {
   openExternal: (url) => Browser.OpenURL(url),
   subscribe: (listener) => Events.On("library:changed", () => listener()),
   onDropImport: (listener) => Events.On("library:imported", (event) => listener(outcomeFromGo(event.data))),
+  copyText: async (text) => void (await Clipboard.SetText(text)),
+
+  account: () => GitHubService.Account(),
+  startSignIn: () => GitHubService.StartSignIn(),
+  finishSignIn: () => GitHubService.FinishSignIn(),
+  cancelSignIn: () => GitHubService.CancelSignIn(),
+  signOut: () => GitHubService.SignOut(),
+  prepareGitHub: async (ref) => reviewFromGo(await GitHubService.Prepare(ref)),
+  prepareUpdate: async (appId) => reviewFromGo(await GitHubService.PrepareUpdate(appId)),
+  install: async (reviewId) => outcomeFromGo(await GitHubService.Install(reviewId)),
+  discard: (reviewId) => GitHubService.Discard(reviewId),
+  checkForUpdates: () => GitHubService.CheckForUpdates(),
+  // The event says a link arrived; taking it makes sure it's handled once.
+  onInstallLink: (listener) =>
+    Events.On("github:install-link", () => {
+      void GitHubService.TakeInstallLink().then((ref) => ref && listener(ref));
+    }),
+  takeInstallLink: () => GitHubService.TakeInstallLink(),
 };
 
 /** The URL the UI loads one of an app's own files from (see desktop/files.go). */
@@ -118,7 +159,20 @@ function appFromGo(app: goLibrary.App): LibraryApp {
     favorite: app.favorite,
     collections: app.collections ?? [],
     network: app.network as Network,
-    source: { kind: app.source.kind as SourceKind, label: app.source.label },
+    source: {
+      kind: app.source.kind as SourceKind,
+      label: app.source.label,
+      github: app.source.repo
+        ? {
+            repo: app.source.repo,
+            ref: app.source.ref ?? "",
+            commit: app.source.commit ?? "",
+            private: app.source.private,
+            shareLink: app.source.shareLink ?? "",
+            url: app.source.url ?? "",
+          }
+        : undefined,
+    },
     addedAt: app.addedAt,
     lastLaunchedAt: app.lastLaunchedAt ?? undefined,
     lastExit: app.lastExit
@@ -136,6 +190,31 @@ function appFromGo(app: goLibrary.App): LibraryApp {
     artUrl: screenshotUrls[0],
     readmePath: app.readme || undefined,
     repo: app.repo || undefined,
+    update: app.update ?? undefined,
+    accessLost: app.accessLost,
+  };
+}
+
+function reviewFromGo(result: goDesktop.ReviewResult): ReviewOutcome {
+  const diagnostics = (result.import.diagnostics ?? []).map(diagnosticFromGo);
+  if (result.upToDate) {
+    return { kind: "up-to-date" };
+  }
+  if (!result.review) {
+    return { kind: "failed", message: result.error, diagnostics, needsSignIn: result.needsSignIn };
+  }
+  const r = result.review;
+  return {
+    kind: "review",
+    review: {
+      ...r,
+      network: r.network as Network,
+      setup: r.setup ?? [],
+      env: r.env ?? [],
+      changes: r.changes ?? [],
+      fromVersion: r.fromVersion || undefined,
+      warnings: (r.diagnostics ?? []).map(diagnosticFromGo),
+    },
   };
 }
 

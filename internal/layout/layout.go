@@ -5,6 +5,8 @@
 //	  apps/<app id>/<version>/ immutable installed versions
 //	  data/<app id>/           each app's CUBBY_DATA_DIR, kept across updates
 //	  logs/<app id>/           one log file per launch
+//	  toolchains/              Node, Python, and uv, shared by all apps
+//	  staging/                 GitHub downloads waiting for review
 package layout
 
 import (
@@ -54,6 +56,12 @@ func (l Layout) Database() string {
 // Toolchains holds the Node, Python, and uv installs that apps share.
 func (l Layout) Toolchains() string {
 	return filepath.Join(l.Root, "toolchains")
+}
+
+// Staging holds apps downloaded from GitHub that are waiting for the user's
+// review.
+func (l Layout) Staging() string {
+	return filepath.Join(l.Root, "staging")
 }
 
 // App holds every installed version of one app.

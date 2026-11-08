@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/Joh221105/cubby/internal/archive"
 )
 
 // Node returns an installed Node for the given major version ("24"),
@@ -94,17 +96,17 @@ func (m *Manager) installNode(ctx context.Context, root, version string) error {
 // installArchive unpacks an archive into a staging folder next to dst, then
 // moves its contents into place, so a half-unpacked toolchain never looks
 // installed.
-func installArchive(archive, name, dst string) error {
+func installArchive(archiveFile, name, dst string) error {
 	staging, err := os.MkdirTemp(filepath.Dir(dst), ".unpack-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(staging) //nolint:errcheck // leftovers in a hidden folder are harmless
 	unpacked := filepath.Join(staging, "files")
-	if err := extract(archive, name, unpacked); err != nil {
+	if err := archive.Extract(archiveFile, name, unpacked); err != nil {
 		return err
 	}
-	top, err := onlyChild(unpacked)
+	top, err := archive.OnlyChild(unpacked)
 	if err != nil {
 		return err
 	}

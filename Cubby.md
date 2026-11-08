@@ -425,12 +425,12 @@ Done when all of John's existing apps live in Cubby and it is how he launches th
 
 ### M5 GitHub import, public and private
 
-- [ ] Parse GitHub URLs and `github:` refs; resolve a tag, branch, or SHA to a commit
-- [ ] Download and unpack the commit's source archive into the normal import pipeline
-- [ ] Sign in with GitHub (device flow), token in the OS keychain, private repo downloads
-- [ ] Review screen: publisher, public or private, runtime, network use, setup and launch commands
-- [ ] Register the `cubby://install` link handler on macOS and Windows
-- [ ] Share button, "From GitHub" badge, update checks, and the revoked-access state
+- [x] Parse GitHub URLs and `github:` refs; resolve a tag, branch, or SHA to a commit
+- [x] Download and unpack the commit's source archive into the normal import pipeline
+- [x] Sign in with GitHub (device flow), token in the OS keychain, private repo downloads
+- [x] Review screen: publisher, public or private, runtime, network use, setup and launch commands
+- [x] Register the `cubby://install` link handler on macOS and Windows
+- [x] Share button, "From GitHub" badge, update checks, and the revoked-access state
 
 Done when the interactive textbook, in a private repo, installs on a second machine for an invited collaborator, and a non-collaborator gets a clear "no access" message.
 

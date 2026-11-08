@@ -41,5 +41,10 @@ dev_mode:
       type: primary
       exit_policy: shutdown
 
+# cubby://install?repo=owner/repo links open Cubby's install review.
+protocols:
+  - scheme: cubby
+    description: Cubby install link
+
 # .cubby files open in Cubby (registered in milestone M6).
 fileAssociations:

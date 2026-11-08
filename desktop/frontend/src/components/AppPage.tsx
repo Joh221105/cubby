@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Collection, LastExit, LibraryApp } from "../library/types";
 import { formatLastLaunched, networkLabels, runtimeLabels, statusLabels } from "../library/view";
 import { AppArt } from "./AppArt";
+import { LockIcon, VisibilityBadge } from "./GitHubInstall";
 import { PlayButton } from "./PlayButton";
 import { Readme } from "./Readme";
 
@@ -15,6 +16,9 @@ export interface AppPageActions {
   onAddToCollection: (app: LibraryApp, name: string) => void;
   onRemoveFromCollection: (app: LibraryApp, collectionId: number) => void;
   onOpenExternal: (url: string) => void;
+  onReviewUpdate: (app: LibraryApp) => void;
+  onCheckForUpdates: () => void;
+  onCopy: (text: string) => Promise<void>;
   loadReadme: (id: string) => Promise<string>;
 }
 
@@ -31,6 +35,8 @@ export function AppPage({
   actions: AppPageActions;
 }) {
   const [viewing, setViewing] = useState<number | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const github = app.source.github;
 
   return (
     <article className="page">
@@ -57,10 +63,43 @@ export function AppPage({
         >
           {app.favorite ? "★ Favorite" : "☆ Favorite"}
         </button>
+        {github && (
+          <div className="share">
+            <button type="button" className="share__button" aria-expanded={sharing} onClick={() => setSharing(!sharing)}>
+              Share
+            </button>
+            {sharing && (
+              <SharePanel github={github} name={app.name} onCopy={actions.onCopy} onClose={() => setSharing(false)} />
+            )}
+          </div>
+        )}
       </div>
 
       <div className="page__body">
         <div className="page__main">
+          {app.accessLost && github && (
+            <section className="panel panel--warning" aria-labelledby="access-title">
+              <h2 id="access-title">You no longer have access to {github.repo}</h2>
+              <p>
+                {github.private
+                  ? "GitHub stopped letting your account see this private repository. The copy you have still works, but it won't get updates. To get access back, ask the owner to invite you again."
+                  : "The repository was deleted, renamed, or made private. The copy you have still works, but it won't get updates."}
+              </p>
+            </section>
+          )}
+          {app.update && !app.accessLost && (
+            <section className="update" aria-label="Update available">
+              <div>
+                <strong>Update available</strong>
+                <span>
+                  {app.update.ref} · commit {app.update.commit.slice(0, 7)}
+                </span>
+              </div>
+              <button type="button" className="button button--primary" onClick={() => actions.onReviewUpdate(app)}>
+                Review update
+              </button>
+            </section>
+          )}
           {app.status === "crashed" && app.lastExit && (
             <CrashReport
               exit={app.lastExit}
@@ -101,8 +140,28 @@ export function AppPage({
               <dd>{networkLabels[app.network]}</dd>
               <dt>Source</dt>
               <dd>
-                {sourceLabels[app.source.kind]}
-                <span className="details__sub">{app.source.label}</span>
+                {github ? (
+                  <>
+                    <span className="source-badge">
+                      From GitHub {github.private && <LockIcon />}
+                    </span>
+                    <button
+                      type="button"
+                      className="link-button link-button--inline details__sub"
+                      onClick={() => actions.onOpenExternal(github.url)}
+                    >
+                      {github.repo}
+                    </button>
+                    <span className="details__sub">
+                      {github.ref || "latest release"} · {github.commit.slice(0, 7)}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    {sourceLabels[app.source.kind]}
+                    <span className="details__sub">{app.source.label}</span>
+                  </>
+                )}
               </dd>
               {app.repo && (
                 <>
@@ -116,6 +175,11 @@ export function AppPage({
               <dd>{new Date(app.addedAt).toLocaleDateString()}</dd>
             </dl>
             <div className="links">
+              {github && (
+                <button type="button" className="link-button" onClick={actions.onCheckForUpdates}>
+                  Check for updates
+                </button>
+              )}
               {app.logPath && (
                 <button type="button" className="link-button" onClick={() => actions.onOpenLog(app)}>
                   Open latest log
@@ -136,6 +200,60 @@ export function AppPage({
         <Lightbox urls={app.screenshotUrls} index={viewing} onChange={setViewing} onClose={() => setViewing(null)} />
       )}
     </article>
+  );
+}
+
+/** Links that install the app, with what a private repository's recipients need. */
+function SharePanel({
+  github,
+  name,
+  onCopy,
+  onClose,
+}: {
+  github: NonNullable<LibraryApp["source"]["github"]>;
+  name: string;
+  onCopy: (text: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [copied, setCopied] = useState<string | null>(null);
+  const copy = (text: string) =>
+    void onCopy(text)
+      .then(() => setCopied(text))
+      .catch(() => setCopied(null));
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => event.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  return (
+    <div className="share__panel" role="dialog" aria-label={`Share ${name}`}>
+      <h3>
+        Share {name} <VisibilityBadge isPrivate={github.private} />
+      </h3>
+      {[
+        { label: "Cubby link", hint: "Opens the install review in Cubby", value: github.shareLink },
+        { label: "GitHub", hint: "For anyone without Cubby yet", value: github.url },
+      ].map((link) => (
+        <div key={link.label} className="share__link">
+          <span className="share__label">
+            {link.label}
+            <span>{link.hint}</span>
+          </span>
+          <code>{link.value}</code>
+          <button type="button" className="button" onClick={() => copy(link.value)}>
+            {copied === link.value ? "Copied" : "Copy"}
+          </button>
+        </div>
+      ))}
+      {github.private && (
+        <p className="share__note">
+          Only people you invite can install it. On GitHub, add them as collaborators on {github.repo}, and make sure the
+          Cubby GitHub App is installed on the repository. They'll sign in to GitHub in Cubby to install.
+        </p>
+      )}
+    </div>
   );
 }
 

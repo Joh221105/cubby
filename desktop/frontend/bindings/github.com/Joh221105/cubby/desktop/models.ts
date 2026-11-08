@@ -6,6 +6,19 @@
 import * as library$0 from "../internal/library/models.js";
 
 /**
+ * Account is the GitHub sign-in as the UI shows it.
+ */
+export interface Account {
+    /**
+     * Available is false in builds without a GitHub App client ID, which
+     * can still install public apps.
+     */
+    "available": boolean;
+    "signedIn": boolean;
+    "login": string;
+}
+
+/**
  * AddAppResult reports what adding an app did. Import failures are reported
  * here rather than as errors so the UI can show the manifest's diagnostics.
  */
@@ -20,6 +33,35 @@ export interface AddAppResult {
      * Error explains why the app wasn't added; empty on success.
      */
     "error": string;
+}
+
+/**
+ * ReviewResult is a review ready to accept, or why there isn't one. Errors
+ * come back here rather than as exceptions so the UI can act on them.
+ */
+export interface ReviewResult {
+    "review"?: library$0.Review | null;
+    "import": library$0.ImportResult;
+    "error": string;
+
+    /**
+     * signing in might help
+     */
+    "needsSignIn": boolean;
+    "upToDate": boolean;
+}
+
+/**
+ * SignInCode is what the user enters on GitHub to sign in.
+ */
+export interface SignInCode {
+    "userCode": string;
+    "verificationUri": string;
+
+    /**
+     * seconds
+     */
+    "expiresIn": number;
 }
 
 /**

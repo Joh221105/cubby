@@ -1,0 +1,374 @@
+package library
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Joh221105/cubby/internal/github"
+	"github.com/Joh221105/cubby/internal/manifest"
+	"github.com/Joh221105/cubby/internal/store"
+)
+
+// Errors from installing and updating apps from GitHub.
+var (
+	// ErrNeedsSignIn means GitHub said the repository doesn't exist while no
+	// one was signed in, so it may be private.
+	ErrNeedsSignIn = errors.New("this repository isn't public. If it's private, sign in to GitHub to install it")
+	// ErrNoAccess means GitHub said the repository doesn't exist for the
+	// signed-in user.
+	ErrNoAccess = errors.New("your GitHub account can't see this repository. If it's private, ask the owner " +
+		"to invite you as a collaborator and to install the Cubby GitHub App on it")
+	// ErrUpToDate means the app already has the latest commit.
+	ErrUpToDate = errors.New("already up to date")
+	// ErrNoReview means the review expired or was already used.
+	ErrNoReview = errors.New("that install was canceled or already done; start again")
+)
+
+// UseGitHub lets the library install apps from GitHub. signedIn reports
+// whether a GitHub account is signed in, to explain "not found" errors.
+func (lib *Library) UseGitHub(client *github.Client, signedIn func() bool) {
+	lib.mu.Lock()
+	defer lib.mu.Unlock()
+	lib.gh, lib.signedIn = client, signedIn
+}
+
+// Review is what the user sees before anything from GitHub runs: who
+// publishes the app and exactly what it will run.
+type Review struct {
+	ID        string `json:"id"`
+	AppID     string `json:"appId"`
+	Name      string `json:"name"`
+	Version   string `json:"version"`
+	Summary   string `json:"summary"`
+	Publisher string `json:"publisher"` // the repository owner, verified by GitHub
+	Repo      string `json:"repo"`      // owner/repo
+	URL       string `json:"url"`
+	Ref       string `json:"ref"` // the tag or branch resolved
+	Commit    string `json:"commit"`
+	Private   bool   `json:"private"`
+	Runtime   string `json:"runtime"`
+	Network   string `json:"network"`
+	// Setup and Launch describe what will run, in order, on this platform.
+	Setup  []string `json:"setup"`
+	Launch string   `json:"launch"`
+	Env    []string `json:"env"` // NAME=value
+	// For updates: the version being replaced and what changed.
+	Update      bool     `json:"update"`
+	FromVersion string   `json:"fromVersion,omitempty"`
+	Changes     []string `json:"changes"`
+	// Diagnostics are the manifest's warnings (errors stop the review).
+	Diagnostics manifest.Diagnostics `json:"diagnostics"`
+}
+
+// pendingInstall is a downloaded, validated app waiting for the user's OK.
+type pendingInstall struct {
+	dir    string // staging folder to remove afterwards
+	src    string // the app's files inside it
+	m      *manifest.Manifest
+	origin store.Version
+}
+
+// PrepareGitHub downloads an app from GitHub into a staging folder and
+// returns its review. Nothing in it runs until Install is called with the
+// review's ID.
+func (lib *Library) PrepareGitHub(ctx context.Context, refText string) (Review, ImportResult, error) {
+	ref, err := github.ParseRef(refText)
+	if err != nil {
+		return Review{}, ImportResult{}, err
+	}
+	return lib.prepare(ctx, ref)
+}
+
+// PrepareUpdate is PrepareGitHub for the newest commit an installed app
+// tracks. It returns ErrUpToDate if there's nothing new.
+func (lib *Library) PrepareUpdate(ctx context.Context, appID string) (Review, ImportResult, error) {
+	a, err := lib.store.App(ctx, appID)
+	if err != nil {
+		return Review{}, ImportResult{}, err
+	}
+	ref, ok := trackedRef(a.Current)
+	if !ok {
+		return Review{}, ImportResult{}, fmt.Errorf("%s wasn't installed from GitHub", a.Name)
+	}
+	gh, err := lib.client()
+	if err != nil {
+		return Review{}, ImportResult{}, err
+	}
+	resolved, err := gh.Resolve(ctx, ref)
+	if err != nil {
+		return Review{}, ImportResult{}, lib.explain(err)
+	}
+	if resolved.SHA == a.Current.CommitSHA {
+		return Review{}, ImportResult{}, ErrUpToDate
+	}
+	return lib.prepare(ctx, ref)
+}
+
+func (lib *Library) prepare(ctx context.Context, ref github.Ref) (Review, ImportResult, error) {
+	gh, err := lib.client()
+	if err != nil {
+		return Review{}, ImportResult{}, err
+	}
+	resolved, err := gh.Resolve(ctx, ref)
+	if err != nil {
+		return Review{}, ImportResult{}, lib.explain(err)
+	}
+
+	id, err := newID()
+	if err != nil {
+		return Review{}, ImportResult{}, err
+	}
+	dir := filepath.Join(lib.layout.Staging(), id)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return Review{}, ImportResult{}, err
+	}
+	src, err := gh.Download(ctx, ref, resolved.SHA, dir)
+	if err != nil {
+		return Review{}, ImportResult{}, errors.Join(lib.explain(err), os.RemoveAll(dir))
+	}
+
+	m, diags, err := manifest.Load(src)
+	result := ImportResult{Diagnostics: diags}
+	if result.Diagnostics == nil {
+		result.Diagnostics = manifest.Diagnostics{}
+	}
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		err = fmt.Errorf("%s has no %s at its root, so it isn't a Cubby app", ref.FullName(), manifest.FileName)
+	case err == nil && m == nil:
+		err = ErrInvalidManifest
+	case err == nil:
+		err = supported(m)
+	}
+	if err != nil {
+		return Review{}, result, errors.Join(err, os.RemoveAll(dir))
+	}
+
+	origin := store.Version{Source: store.SourceGitHub, Repo: ref.FullName(), CommitSHA: resolved.SHA,
+		SourceRef: ref.Ref, Private: resolved.Repository.Private}
+	review := lib.review(ctx, m, resolved, ref)
+	review.ID, review.Diagnostics = id, result.Diagnostics
+
+	lib.mu.Lock()
+	lib.pending[id] = &pendingInstall{dir: dir, src: src, m: m, origin: origin}
+	lib.mu.Unlock()
+	return review, result, nil
+}
+
+// Install installs a reviewed app.
+func (lib *Library) Install(ctx context.Context, reviewID string) (ImportResult, error) {
+	lib.mu.Lock()
+	p, ok := lib.pending[reviewID]
+	delete(lib.pending, reviewID)
+	lib.mu.Unlock()
+	if !ok {
+		return ImportResult{}, ErrNoReview
+	}
+	defer os.RemoveAll(p.dir) //nolint:errcheck // a leftover staging folder is removed on the next start
+	result, err := lib.importFrom(ctx, p.src, p.m, p.origin, ImportResult{Diagnostics: manifest.Diagnostics{}})
+	if err == nil {
+		lib.mu.Lock()
+		delete(lib.updates, p.m.App.ID)
+		lib.mu.Unlock()
+		lib.notify()
+	}
+	return result, err
+}
+
+// Discard drops a review the user declined, deleting its download.
+func (lib *Library) Discard(reviewID string) error {
+	lib.mu.Lock()
+	p, ok := lib.pending[reviewID]
+	delete(lib.pending, reviewID)
+	lib.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	return os.RemoveAll(p.dir)
+}
+
+// review describes what installing m will run.
+func (lib *Library) review(ctx context.Context, m *manifest.Manifest, resolved github.Resolved, ref github.Ref) Review {
+	r := Review{
+		AppID:     m.App.ID,
+		Name:      m.App.Name,
+		Version:   m.App.Version,
+		Summary:   m.App.Summary,
+		Publisher: resolved.Repository.Owner.Login,
+		Repo:      ref.FullName(),
+		URL:       ref.URL(),
+		Ref:       resolved.Ref,
+		Commit:    resolved.SHA,
+		Private:   resolved.Repository.Private,
+		Runtime:   describeRuntime(m.Runtime),
+		Network:   string(m.App.Network),
+		Setup:     setupSteps(m),
+		Changes:   []string{},
+	}
+	if target, ok := m.LaunchFor(manifest.CurrentPlatform()); ok {
+		r.Launch = describeLaunch(target)
+		for _, name := range slices.Sorted(maps.Keys(target.Env)) {
+			r.Env = append(r.Env, name+"="+target.Env[name])
+		}
+	}
+	if a, err := lib.store.App(ctx, m.App.ID); err == nil {
+		r.Update, r.FromVersion = true, a.Current.Version
+		// Another publisher can't quietly take over an app by reusing its ID.
+		if a.Current.Repo != r.Repo {
+			r.Changes = append(r.Changes, fmt.Sprintf("Replaces %s from %s with the copy from %s",
+				a.Name, sourceLabel(a.Current), "github.com/"+r.Repo))
+		}
+		if old := lib.installedManifest(a.Current); old != nil {
+			r.Changes = append(r.Changes, changes(old, m)...)
+		}
+	}
+	return r
+}
+
+// trackedRef is the reference an installed version follows for updates.
+func trackedRef(v store.Version) (github.Ref, bool) {
+	owner, repo, ok := strings.Cut(v.Repo, "/")
+	if v.Source != store.SourceGitHub || !ok {
+		return github.Ref{}, false
+	}
+	return github.Ref{Owner: owner, Repo: repo, Ref: v.SourceRef}, true
+}
+
+func (lib *Library) client() (*github.Client, error) {
+	lib.mu.Lock()
+	defer lib.mu.Unlock()
+	if lib.gh == nil {
+		return nil, errors.New("installing from GitHub isn't available here")
+	}
+	return lib.gh, nil
+}
+
+// explain turns GitHub's "not found" into what the user can do about it.
+func (lib *Library) explain(err error) error {
+	if !errors.Is(err, github.ErrNotFound) {
+		return err
+	}
+	lib.mu.Lock()
+	signedIn := lib.signedIn != nil && lib.signedIn()
+	lib.mu.Unlock()
+	if signedIn {
+		return fmt.Errorf("%w (%w)", ErrNoAccess, err)
+	}
+	return fmt.Errorf("%w (%w)", ErrNeedsSignIn, err)
+}
+
+func newID() (string, error) {
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// stagingMaxAge is how old an unreviewed download must be before Open deletes
+// it. Another Cubby process (the CLI next to the desktop app) may still be
+// showing a younger one.
+const stagingMaxAge = 24 * time.Hour
+
+// cleanStaging deletes downloads that were never reviewed.
+func (lib *Library) cleanStaging() {
+	entries, _ := os.ReadDir(lib.layout.Staging()) // no staging folder is fine
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > stagingMaxAge {
+			_ = os.RemoveAll(filepath.Join(lib.layout.Staging(), e.Name())) // retried on the next start
+		}
+	}
+}
+
+// Update is a newer commit of an installed GitHub app.
+type Update struct {
+	Ref    string `json:"ref"`
+	Commit string `json:"commit"`
+}
+
+// updateState is what the last check learned about one app.
+type updateState struct {
+	update     *Update
+	accessLost bool
+}
+
+// CheckUpdates asks GitHub whether each app installed from it has a newer
+// commit, and whether the user can still reach it. Apps that can't be
+// checked right now (offline, rate limited) keep their last result.
+func (lib *Library) CheckUpdates(ctx context.Context) error {
+	gh, err := lib.client()
+	if err != nil {
+		return err
+	}
+	apps, err := lib.store.Apps(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	changed := false
+	for _, a := range apps {
+		ref, ok := trackedRef(a.Current)
+		if !ok {
+			continue
+		}
+		var state updateState
+		resolved, err := gh.Resolve(ctx, ref)
+		switch {
+		case errors.Is(err, github.ErrNotFound):
+			state.accessLost = true
+		case err != nil:
+			errs = append(errs, fmt.Errorf("checking %s for updates: %w", a.Name, err))
+			continue
+		case resolved.SHA != a.Current.CommitSHA:
+			state.update = &Update{Ref: resolved.Ref, Commit: resolved.SHA}
+		}
+		lib.mu.Lock()
+		if old := lib.updates[a.ID]; old.accessLost != state.accessLost || !sameUpdate(old.update, state.update) {
+			lib.updates[a.ID] = state
+			changed = true
+		}
+		lib.mu.Unlock()
+	}
+	if changed {
+		lib.notify()
+	}
+	return errors.Join(errs...)
+}
+
+func sameUpdate(a, b *Update) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
+}
+
+// updateFor returns the last update check for an app.
+func (lib *Library) updateFor(appID string) updateState {
+	lib.mu.Lock()
+	defer lib.mu.Unlock()
+	return lib.updates[appID]
+}
+
+// source describes where an installed version came from.
+func source(v store.Version) Source {
+	s := Source{Kind: string(v.Source), Label: sourceLabel(v)}
+	if ref, ok := trackedRef(v); ok {
+		s.Repo, s.Ref, s.Commit, s.Private = v.Repo, v.SourceRef, v.CommitSHA, v.Private
+		s.ShareLink, s.URL = ref.InstallLink(), ref.URL()
+	}
+	return s
+}
+
+// sourceLabel names a version's source for people: a folder or a repository.
+func sourceLabel(v store.Version) string {
+	if ref, ok := trackedRef(v); ok {
+		return ref.String()
+	}
+	return displayPath(v.SourcePath)
+}

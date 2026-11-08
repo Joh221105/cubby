@@ -104,3 +104,25 @@ func TestSetupStatus(t *testing.T) {
 		t.Errorf("status after an interrupted setup = %q, %v; want failed", app.Current.SetupStatus, err)
 	}
 }
+
+func TestGitHubVersionsKeepTheirSource(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	v := Version{AppID: "dev.john.textbook", Version: "1.0.0", ContentHash: "h", Source: SourceGitHub,
+		Repo: "john/textbook", CommitSHA: "abc1234", SourceRef: "main", Private: true,
+		ImportedAt: time.Now(), SetupStatus: SetupReady}
+	if _, _, err := s.RecordImport(ctx, "Textbook", v); err != nil {
+		t.Fatal(err)
+	}
+	app, err := s.App(ctx, "dev.john.textbook")
+	got := app.Current
+	if err != nil || got.Repo != "john/textbook" || got.CommitSHA != "abc1234" || got.SourceRef != "main" || !got.Private || got.SourcePath != "" {
+		t.Errorf("current version = %+v, %v; want its GitHub source kept", got, err)
+	}
+
+	// The schema refuses a GitHub version without its commit.
+	v.CommitSHA, v.ContentHash = "", "other"
+	if _, _, err := s.RecordImport(ctx, "Textbook", v); err == nil {
+		t.Error("recorded a GitHub version with no commit")
+	}
+}
