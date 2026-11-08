@@ -25,20 +25,59 @@ var DefaultExclude = []string{
 	"node_modules", ".venv", "__pycache__",
 }
 
+// Snapshot is what Copy copied: every file, and a hash of them all.
+type Snapshot struct {
+	// Hash is a hex SHA-256 of the files' paths, contents, executable bits,
+	// and symlink targets; timestamps don't count, so copying unchanged code
+	// always gives the same hash.
+	Hash  string `json:"hash"`
+	Files []File `json:"files"` // in lexical order
+}
+
+// File is one file in a snapshot.
+type File struct {
+	Path   string   `json:"path"` // slash-separated, from the app's root
+	Kind   FileKind `json:"kind"`
+	SHA256 string   `json:"sha256,omitempty"` // hex, for files
+	Target string   `json:"target,omitempty"` // for links
+}
+
+// FileKind is a regular file, an executable, or a symlink.
+type FileKind string
+
+// File kinds.
+const (
+	KindFile FileKind = "file"
+	KindExec FileKind = "exec"
+	KindLink FileKind = "link"
+)
+
+// Digest is the hash of a list of files, in the order given. Copy lists
+// files in lexical order, so the same files always give the same digest.
+func Digest(files []File) string {
+	digest := sha256.New()
+	for _, f := range files {
+		if f.Kind == KindLink {
+			record(digest, "%s\x00link\x00%s\n", f.Path, f.Target)
+		} else {
+			record(digest, "%s\x00%s\x00%s\n", f.Path, f.Kind, f.SHA256)
+		}
+	}
+	return hex.EncodeToString(digest.Sum(nil))
+}
+
 // Copy copies the folder src to dst, which must not exist yet, skipping paths
-// matched by exclude. It returns a hex SHA-256 hash of the copied files'
-// paths, contents, executable bits, and symlink targets; timestamps don't
-// count, so copying unchanged code always gives the same hash.
+// matched by exclude, and returns what it copied.
 //
 // An exclude pattern without a slash matches a file or folder name at any
 // depth ("dist"); a pattern with a slash matches a path from the app's root
 // ("assets/raw"). Both use path.Match syntax. Excluding a folder skips
 // everything inside it.
-func Copy(src, dst string, exclude []string) (string, error) {
+func Copy(src, dst string, exclude []string) (Snapshot, error) {
 	if err := os.Mkdir(dst, 0o755); err != nil {
-		return "", err
+		return Snapshot{}, err
 	}
-	digest := sha256.New()
+	var files []File
 	err := filepath.WalkDir(src, func(p string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -54,47 +93,53 @@ func Copy(src, dst string, exclude []string) (string, error) {
 			}
 			return nil
 		}
-		return copyEntry(p, filepath.Join(dst, filepath.FromSlash(rel)), rel, entry, digest)
+		f, err := copyEntry(p, filepath.Join(dst, filepath.FromSlash(rel)), rel, entry)
+		if err == nil && f != nil {
+			files = append(files, *f)
+		}
+		return err
 	})
 	if err != nil {
-		return "", err
+		return Snapshot{}, err
 	}
-	return hex.EncodeToString(digest.Sum(nil)), nil
+	if files == nil {
+		files = []File{}
+	}
+	return Snapshot{Hash: Digest(files), Files: files}, nil
 }
 
-// copyEntry copies one walked entry and adds it to the digest. WalkDir visits
-// entries in lexical order, so the digest doesn't depend on the file system.
-func copyEntry(src, dst, rel string, entry fs.DirEntry, digest hash.Hash) error {
+// copyEntry copies one walked entry and returns it as a File (nil for a
+// folder). WalkDir visits entries in lexical order, so the list doesn't depend
+// on the file system.
+func copyEntry(src, dst, rel string, entry fs.DirEntry) (*File, error) {
 	info, err := entry.Info()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	switch mode := info.Mode(); {
 	case mode.IsDir():
-		return os.Mkdir(dst, 0o755)
+		return nil, os.Mkdir(dst, 0o755)
 	case mode&fs.ModeSymlink != 0:
 		target, err := os.Readlink(src)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if !insideRoot(rel, target) {
-			return fmt.Errorf("%s is a link to %s, outside the app folder", rel, target)
+		if !InsideRoot(rel, target) {
+			return nil, fmt.Errorf("%s is a link to %s, outside the app folder", rel, target)
 		}
-		record(digest, "%s\x00link\x00%s\n", rel, filepath.ToSlash(target))
-		return os.Symlink(target, dst)
+		return &File{Path: rel, Kind: KindLink, Target: filepath.ToSlash(target)}, os.Symlink(target, dst)
 	case mode.IsRegular():
-		kind := "file"
+		kind := KindFile
 		if mode&0o111 != 0 {
-			kind = "exec"
+			kind = KindExec
 		}
 		sum, err := copyFile(src, dst, mode.Perm())
 		if err != nil {
-			return err
+			return nil, err
 		}
-		record(digest, "%s\x00%s\x00%x\n", rel, kind, sum)
-		return nil
+		return &File{Path: rel, Kind: kind, SHA256: hex.EncodeToString(sum)}, nil
 	default:
-		return fmt.Errorf("%s is a %s, which can't be part of an app", rel, mode.Type())
+		return nil, fmt.Errorf("%s is a %s, which can't be part of an app", rel, mode.Type())
 	}
 }
 
@@ -141,9 +186,9 @@ func excluded(rel string, patterns []string) bool {
 	return false
 }
 
-// insideRoot reports whether a symlink at rel pointing to target stays inside
+// InsideRoot reports whether a symlink at rel pointing to target stays inside
 // the app folder, so the copy doesn't depend on files that won't travel.
-func insideRoot(rel, target string) bool {
+func InsideRoot(rel, target string) bool {
 	target = filepath.ToSlash(target)
 	if path.IsAbs(target) || filepath.IsAbs(target) {
 		return false

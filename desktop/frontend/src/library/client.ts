@@ -5,6 +5,7 @@ import type * as goLibrary from "../../bindings/github.com/Joh221105/cubby/inter
 import type * as goManifest from "../../bindings/github.com/Joh221105/cubby/internal/manifest/models";
 import type {
   AddAppOutcome,
+  AppSource,
   AppStatus,
   Diagnostic,
   GitHubAccount,
@@ -13,6 +14,9 @@ import type {
   LibraryApp,
   Network,
   ReviewOutcome,
+  AppVersion,
+  ExportOutcome,
+  OpenRequest,
   RuntimeKind,
   SignInCode,
   SourceKind,
@@ -31,6 +35,12 @@ export interface LibraryClient {
   openLog(id: string): Promise<void>;
   openSetupLog(id: string): Promise<void>;
   readme(id: string): Promise<string>;
+  /** An app's installed versions, newest first. */
+  versions(id: string): Promise<AppVersion[]>;
+  /** Switches an app to another installed version; it must not be running. */
+  useVersion(id: string, versionId: number): Promise<void>;
+  /** Imports a folder app again from where it came from. */
+  updateFromSource(id: string): Promise<AddAppOutcome>;
   setFavorite(id: string, favorite: boolean): Promise<void>;
   addToCollection(appId: string, name: string): Promise<void>;
   removeFromCollection(appId: string, collectionId: number): Promise<void>;
@@ -58,10 +68,21 @@ export interface LibraryClient {
   install(reviewId: string): Promise<AddAppOutcome>;
   discard(reviewId: string): Promise<void>;
   checkForUpdates(): Promise<void>;
-  /** Calls listener with the repository of each cubby://install link opened. */
-  onInstallLink(listener: (ref: string) => void): () => void;
-  /** The install link Cubby was opened with, if the UI hasn't handled it yet. */
-  takeInstallLink(): Promise<string>;
+
+  // .cubby files
+  /** Asks for a .cubby file; "" if the user canceled. */
+  chooseAppFile(): Promise<string>;
+  /** Unpacks a .cubby file for review, like prepareGitHub. */
+  prepareFile(path: string): Promise<ReviewOutcome>;
+  /** Asks where to save, then writes the app to a .cubby file. */
+  exportApp(id: string): Promise<ExportOutcome>;
+  /** Opens the folder holding a file. */
+  showFile(path: string): Promise<void>;
+
+  /** Calls listener for each cubby:// link or .cubby file Cubby is asked to open. */
+  onOpen(listener: (request: OpenRequest) => void): () => void;
+  /** What Cubby was asked to open before the UI loaded, if anything. */
+  takeOpenRequest(): Promise<OpenRequest | null>;
 }
 
 let client: Promise<LibraryClient> | undefined;
@@ -111,6 +132,14 @@ const desktopClient: LibraryClient = {
   openLog: (id) => LibraryService.OpenLog(id),
   openSetupLog: (id) => LibraryService.OpenSetupLog(id),
   readme: (id) => LibraryService.Readme(id),
+  versions: async (id) =>
+    (await LibraryService.Versions(id) ?? []).map((v) => ({
+      ...v,
+      source: sourceFromGo(v.source),
+      setupStatus: v.setupStatus as AppVersion["setupStatus"],
+    })),
+  useVersion: (id, versionId) => LibraryService.UseVersion(id, versionId),
+  updateFromSource: async (id) => outcomeFromGo(await LibraryService.UpdateFromSource(id)),
   setFavorite: (id, favorite) => LibraryService.SetFavorite(id, favorite),
   addToCollection: (appId, name) => LibraryService.AddToCollection(appId, name),
   removeFromCollection: (appId, collectionId) => LibraryService.RemoveFromCollection(appId, collectionId),
@@ -128,16 +157,38 @@ const desktopClient: LibraryClient = {
   signOut: () => GitHubService.SignOut(),
   prepareGitHub: async (ref) => reviewFromGo(await GitHubService.Prepare(ref)),
   prepareUpdate: async (appId) => reviewFromGo(await GitHubService.PrepareUpdate(appId)),
-  install: async (reviewId) => outcomeFromGo(await GitHubService.Install(reviewId)),
-  discard: (reviewId) => GitHubService.Discard(reviewId),
+  install: async (reviewId) => outcomeFromGo(await LibraryService.Install(reviewId)),
+  discard: (reviewId) => LibraryService.Discard(reviewId),
   checkForUpdates: () => GitHubService.CheckForUpdates(),
-  // The event says a link arrived; taking it makes sure it's handled once.
-  onInstallLink: (listener) =>
-    Events.On("github:install-link", () => {
-      void GitHubService.TakeInstallLink().then((ref) => ref && listener(ref));
+
+  chooseAppFile: () => LibraryService.ChooseAppFile(),
+  prepareFile: async (path) => reviewFromGo(await LibraryService.PrepareFile(path)),
+  async exportApp(id) {
+    const result = await LibraryService.Export(id);
+    if (result.canceled) {
+      return { kind: "canceled" };
+    }
+    if (result.error) {
+      return { kind: "failed", message: result.error };
+    }
+    return { kind: "exported", ...result.file };
+  },
+  showFile: (path) => LibraryService.ShowFile(path),
+
+  // The event says a request arrived; taking it makes sure it's handled once.
+  onOpen: (listener) =>
+    Events.On("library:open", () => {
+      void LibraryService.TakeOpenRequest().then((r) => r && listener(openFromGo(r)));
     }),
-  takeInstallLink: () => GitHubService.TakeInstallLink(),
+  takeOpenRequest: async () => {
+    const r = await LibraryService.TakeOpenRequest();
+    return r ? openFromGo(r) : null;
+  },
 };
+
+function openFromGo(r: goDesktop.OpenRequest): OpenRequest {
+  return { kind: r.kind === "file" ? "file" : "github", target: r.target };
+}
 
 /** The URL the UI loads one of an app's own files from (see desktop/files.go). */
 export function appFileUrl(appId: string, path: string): string {
@@ -159,20 +210,7 @@ function appFromGo(app: goLibrary.App): LibraryApp {
     favorite: app.favorite,
     collections: app.collections ?? [],
     network: app.network as Network,
-    source: {
-      kind: app.source.kind as SourceKind,
-      label: app.source.label,
-      github: app.source.repo
-        ? {
-            repo: app.source.repo,
-            ref: app.source.ref ?? "",
-            commit: app.source.commit ?? "",
-            private: app.source.private,
-            shareLink: app.source.shareLink ?? "",
-            url: app.source.url ?? "",
-          }
-        : undefined,
-    },
+    source: sourceFromGo(app.source),
     addedAt: app.addedAt,
     lastLaunchedAt: app.lastLaunchedAt ?? undefined,
     lastExit: app.lastExit
@@ -192,6 +230,24 @@ function appFromGo(app: goLibrary.App): LibraryApp {
     repo: app.repo || undefined,
     update: app.update ?? undefined,
     accessLost: app.accessLost,
+    previous: app.previous ?? undefined,
+  };
+}
+
+function sourceFromGo(source: goLibrary.Source): AppSource {
+  return {
+    kind: source.kind as SourceKind,
+    label: source.label,
+    github: source.repo
+      ? {
+          repo: source.repo,
+          ref: source.ref ?? "",
+          commit: source.commit ?? "",
+          private: source.private,
+          shareLink: source.shareLink ?? "",
+          url: source.url ?? "",
+        }
+      : undefined,
   };
 }
 
@@ -208,6 +264,8 @@ function reviewFromGo(result: goDesktop.ReviewResult): ReviewOutcome {
     kind: "review",
     review: {
       ...r,
+      source: r.source === "file" ? "file" : "github",
+      file: r.file || undefined,
       network: r.network as Network,
       setup: r.setup ?? [],
       env: r.env ?? [],

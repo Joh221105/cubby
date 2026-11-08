@@ -39,6 +39,8 @@ type LibraryService struct {
 
 	mu      sync.Mutex
 	windows map[string]*appWindow // open app windows, by app ID
+	window  *application.WebviewWindow
+	opened  *OpenRequest // an install the UI hasn't picked up yet
 }
 
 // appWindow is a viewer process showing one web app (see viewer.go).
@@ -290,10 +292,14 @@ func (s *LibraryService) OpenSetupLog(ctx context.Context, id string) error {
 }
 
 // importDropped imports folders dropped on the window, one at a time in the
-// background, and reports each result to the UI.
+// background, and reports each result to the UI. A dropped .cubby file opens
+// its install review instead.
 func (s *LibraryService) importDropped(paths []string) {
 	go func() {
 		for _, p := range paths {
+			if s.openArg(p) {
+				continue
+			}
 			result := s.importFolder(context.Background(), p)
 			if app := application.Get(); app != nil {
 				app.Event.Emit(importedEvent, result)
@@ -345,4 +351,30 @@ func emitChanged() {
 	if app := application.Get(); app != nil {
 		app.Event.Emit(changedEvent)
 	}
+}
+
+// Versions lists an app's installed versions, newest first.
+func (s *LibraryService) Versions(ctx context.Context, appID string) ([]library.VersionInfo, error) {
+	return s.lib.Versions(ctx, appID)
+}
+
+// UseVersion switches an app to another installed version, such as rolling
+// back a broken update.
+func (s *LibraryService) UseVersion(ctx context.Context, appID string, versionID int64) error {
+	if err := s.lib.UseVersion(ctx, appID, versionID); err != nil {
+		return err
+	}
+	// A GitHub app may now be behind; errors just wait for the next check.
+	go func() { _ = s.lib.CheckUpdates(context.Background()) }()
+	return nil
+}
+
+// UpdateFromSource imports an app again from the folder it came from.
+func (s *LibraryService) UpdateFromSource(ctx context.Context, appID string) AddAppResult {
+	result, err := s.lib.UpdateFromSource(ctx, appID)
+	out := AddAppResult{Import: result}
+	if err != nil {
+		out.Error = err.Error()
+	}
+	return out
 }

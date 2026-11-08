@@ -2,7 +2,7 @@
 
 A desktop launcher for macOS and Windows that turns scattered personal projects into one game-library-style app library. Each app describes itself in a small `cubby.toml`; Cubby validates it, will provision its runtime (Python, Node, or none), and launches, tracks, and stops it with one click. Apps can be shared privately, through a private GitHub repo or a single `.cubby` file, without hosting anything.
 
-**Status:** milestone M5 (GitHub import), past Gate 1. Static sites, native apps, and Python and Node web apps can be imported, set up, launched, and stopped, with nothing left running afterwards on macOS or Windows (checked in CI). Cubby downloads the Node and Python each app asks for and never uses what's installed on the machine. Crashes are recorded with the end of the app's stderr, and play time and recents come from launch history. The library has favorites, collections, app pages with screenshots and READMEs, a ⌘K palette, and drag-and-drop import (M4). Apps install from public or private GitHub repositories after a review of exactly what they'll run, with GitHub sign-in, `cubby://install` share links, and update checks (M5). See [`Cubby.md`](Cubby.md) for the full spec and roadmap, and [`DECISIONS.md`](DECISIONS.md) for why things are built the way they are.
+**Status:** milestone M6 (Lifecycle and file sharing), past Gate 1. Static sites, native apps, and Python and Node web apps can be imported, set up, launched, and stopped, with nothing left running afterwards on macOS or Windows (checked in CI). Cubby downloads the Node and Python each app asks for and never uses what's installed on the machine. Crashes are recorded with the end of the app's stderr, and play time and recents come from launch history. The library has favorites, collections, app pages with screenshots and READMEs, a ⌘K palette, and drag-and-drop import (M4). Apps install from public or private GitHub repositories after a review of exactly what they'll run, with GitHub sign-in, `cubby://install` share links, and update checks (M5). Every version stays installed, so a broken update rolls back in one click with the app's data intact, and apps can be shared as `.cubby` files that are checked file by file before the same review (M6). See [`Cubby.md`](Cubby.md) for the full spec and roadmap, and [`DECISIONS.md`](DECISIONS.md) for why things are built the way they are.
 
 ## Layout
 
@@ -15,6 +15,7 @@ internal/
   scaffold/        drafts a cubby.toml for an existing project (`cubby init`)
   snapshot/        copies an app into the library and hashes it
   archive/         safe tar.gz and zip extraction
+  bundle/          .cubby files: write, and check before unpacking
   toolchain/       downloads and caches Node, uv, and Python
   proc/            process groups (macOS) and Job Objects (Windows)
   staticserve/     the built-in server for static-site apps
@@ -77,6 +78,15 @@ From GitHub (the latest release, or the default branch; add `@tag`, `@branch`, o
 ```sh
 cubby import github:owner/repo   # shows what it will run, then asks
 cubby login                      # for private repositories
+```
+
+Updating, rolling back, and sharing as a file:
+
+```sh
+cubby update dev.you.myapp          # from its folder, or a reviewed GitHub update
+cubby versions dev.you.myapp
+cubby rollback dev.you.myapp        # back to the version before
+cubby export dev.you.myapp          # writes MyApp-1.0.0.cubby; anyone can `cubby import` it
 ```
 
 Private repositories need the Cubby GitHub App installed on them, with each person who installs invited as a collaborator.

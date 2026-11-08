@@ -11,6 +11,7 @@ export function Sidebar({
   onHome,
   onAddFolder,
   onAddFromGitHub,
+  onOpenAppFile,
   account,
   onSignIn,
   onSignOut,
@@ -21,6 +22,7 @@ export function Sidebar({
   onHome: () => void;
   onAddFolder: () => void;
   onAddFromGitHub: () => void;
+  onOpenAppFile: () => void;
   account: GitHubAccount | null;
   onSignIn: () => void;
   onSignOut: () => void;
@@ -90,7 +92,7 @@ export function Sidebar({
       </div>
 
       <div className="sidebar__footer">
-        <AddMenu onAddFolder={onAddFolder} onAddFromGitHub={onAddFromGitHub} />
+        <AddMenu onAddFolder={onAddFolder} onAddFromGitHub={onAddFromGitHub} onOpenAppFile={onOpenAppFile} />
         {account?.available && (
           <div className="account">
             {account.signedIn ? (
@@ -114,8 +116,16 @@ export function Sidebar({
   );
 }
 
-/** "Add app", opening a menu: a folder on this computer, or GitHub. */
-function AddMenu({ onAddFolder, onAddFromGitHub }: { onAddFolder: () => void; onAddFromGitHub: () => void }) {
+/** "Add app", opening a menu: a folder on this computer, GitHub, or a .cubby file. */
+function AddMenu({
+  onAddFolder,
+  onAddFromGitHub,
+  onOpenAppFile,
+}: {
+  onAddFolder: () => void;
+  onAddFromGitHub: () => void;
+  onOpenAppFile: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
 
@@ -152,6 +162,10 @@ function AddMenu({ onAddFolder, onAddFromGitHub }: { onAddFolder: () => void; on
           <button type="button" role="menuitem" onClick={() => choose(onAddFromGitHub)}>
             From GitHub…
             <span>A public or private repository</span>
+          </button>
+          <button type="button" role="menuitem" onClick={() => choose(onOpenAppFile)}>
+            From a .cubby file…
+            <span>An app someone sent you</span>
           </button>
         </div>
       )}

@@ -27,7 +27,13 @@ import (
 const helperEnv = "CUBBY_LIBRARY_TEST_HELPER"
 
 func TestMain(m *testing.M) {
-	switch os.Getenv(helperEnv) {
+	mode := os.Getenv(helperEnv)
+	// A version's own [launch.env] can pick another mode (manifests can't
+	// set CUBBY_ variables), so two versions of one app can behave differently.
+	if override := os.Getenv("GAME_MODE"); mode != "" && override != "" {
+		mode = override
+	}
+	switch mode {
 	case "":
 		os.Exit(m.Run())
 	case "crash": // complains on stderr, then fails

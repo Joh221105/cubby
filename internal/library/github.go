@@ -41,10 +41,14 @@ func (lib *Library) UseGitHub(client *github.Client, signedIn func() bool) {
 	lib.gh, lib.signedIn = client, signedIn
 }
 
-// Review is what the user sees before anything from GitHub runs: who
-// publishes the app and exactly what it will run.
+// Review is what the user sees before an app from GitHub or a .cubby file
+// runs: where it comes from and exactly what it will run.
 type Review struct {
-	ID        string `json:"id"`
+	ID string `json:"id"`
+	// Source is "github" or "file". For files, File is the file's name;
+	// files are unsigned, so there's no publisher.
+	Source    string `json:"source"`
+	File      string `json:"file,omitempty"`
 	AppID     string `json:"appId"`
 	Name      string `json:"name"`
 	Version   string `json:"version"`
@@ -136,6 +140,28 @@ func (lib *Library) prepare(ctx context.Context, ref github.Ref) (Review, Import
 		return Review{}, ImportResult{}, errors.Join(lib.explain(err), os.RemoveAll(dir))
 	}
 
+	m, result, err := loadStaged(src, ref.FullName())
+	if err != nil {
+		return Review{}, result, errors.Join(err, os.RemoveAll(dir))
+	}
+
+	origin := store.Version{Source: store.SourceGitHub, Repo: ref.FullName(), CommitSHA: resolved.SHA,
+		SourceRef: ref.Ref, Private: resolved.Repository.Private}
+	review := lib.review(ctx, m, Review{
+		Source:    string(store.SourceGitHub),
+		Publisher: resolved.Repository.Owner.Login,
+		Repo:      ref.FullName(),
+		URL:       ref.URL(),
+		Ref:       resolved.Ref,
+		Commit:    resolved.SHA,
+		Private:   resolved.Repository.Private,
+	})
+	return lib.hold(review, result, &pendingInstall{dir: dir, src: src, m: m, origin: origin})
+}
+
+// loadStaged loads and checks the manifest of a downloaded app. what names
+// the download for errors.
+func loadStaged(src, what string) (*manifest.Manifest, ImportResult, error) {
 	m, diags, err := manifest.Load(src)
 	result := ImportResult{Diagnostics: diags}
 	if result.Diagnostics == nil {
@@ -143,23 +169,20 @@ func (lib *Library) prepare(ctx context.Context, ref github.Ref) (Review, Import
 	}
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		err = fmt.Errorf("%s has no %s at its root, so it isn't a Cubby app", ref.FullName(), manifest.FileName)
+		err = fmt.Errorf("%s has no %s at its root, so it isn't a Cubby app", what, manifest.FileName)
 	case err == nil && m == nil:
 		err = ErrInvalidManifest
 	case err == nil:
 		err = supported(m)
 	}
-	if err != nil {
-		return Review{}, result, errors.Join(err, os.RemoveAll(dir))
-	}
+	return m, result, err
+}
 
-	origin := store.Version{Source: store.SourceGitHub, Repo: ref.FullName(), CommitSHA: resolved.SHA,
-		SourceRef: ref.Ref, Private: resolved.Repository.Private}
-	review := lib.review(ctx, m, resolved, ref)
-	review.ID, review.Diagnostics = id, result.Diagnostics
-
+// hold keeps a prepared install until the user answers its review.
+func (lib *Library) hold(review Review, result ImportResult, p *pendingInstall) (Review, ImportResult, error) {
+	review.ID, review.Diagnostics = filepath.Base(p.dir), result.Diagnostics
 	lib.mu.Lock()
-	lib.pending[id] = &pendingInstall{dir: dir, src: src, m: m, origin: origin}
+	lib.pending[review.ID] = p
 	lib.mu.Unlock()
 	return review, result, nil
 }
@@ -196,24 +219,16 @@ func (lib *Library) Discard(reviewID string) error {
 	return os.RemoveAll(p.dir)
 }
 
-// review describes what installing m will run.
-func (lib *Library) review(ctx context.Context, m *manifest.Manifest, resolved github.Resolved, ref github.Ref) Review {
-	r := Review{
-		AppID:     m.App.ID,
-		Name:      m.App.Name,
-		Version:   m.App.Version,
-		Summary:   m.App.Summary,
-		Publisher: resolved.Repository.Owner.Login,
-		Repo:      ref.FullName(),
-		URL:       ref.URL(),
-		Ref:       resolved.Ref,
-		Commit:    resolved.SHA,
-		Private:   resolved.Repository.Private,
-		Runtime:   describeRuntime(m.Runtime),
-		Network:   string(m.App.Network),
-		Setup:     setupSteps(m),
-		Changes:   []string{},
-	}
+// review describes what installing m will run, on top of r's source fields.
+func (lib *Library) review(ctx context.Context, m *manifest.Manifest, r Review) Review {
+	r.AppID = m.App.ID
+	r.Name = m.App.Name
+	r.Version = m.App.Version
+	r.Summary = m.App.Summary
+	r.Runtime = describeRuntime(m.Runtime)
+	r.Network = string(m.App.Network)
+	r.Setup = setupSteps(m)
+	r.Changes = []string{}
 	if target, ok := m.LaunchFor(manifest.CurrentPlatform()); ok {
 		r.Launch = describeLaunch(target)
 		for _, name := range slices.Sorted(maps.Keys(target.Env)) {
@@ -223,15 +238,23 @@ func (lib *Library) review(ctx context.Context, m *manifest.Manifest, resolved g
 	if a, err := lib.store.App(ctx, m.App.ID); err == nil {
 		r.Update, r.FromVersion = true, a.Current.Version
 		// Another publisher can't quietly take over an app by reusing its ID.
-		if a.Current.Repo != r.Repo {
+		if from := reviewOrigin(r); a.Current.Source != store.SourceKind(r.Source) || a.Current.Repo != r.Repo {
 			r.Changes = append(r.Changes, fmt.Sprintf("Replaces %s from %s with the copy from %s",
-				a.Name, sourceLabel(a.Current), "github.com/"+r.Repo))
+				a.Name, sourceLabel(a.Current), from))
 		}
 		if old := lib.installedManifest(a.Current); old != nil {
 			r.Changes = append(r.Changes, changes(old, m)...)
 		}
 	}
 	return r
+}
+
+// reviewOrigin names where a review's app comes from.
+func reviewOrigin(r Review) string {
+	if r.Source == string(store.SourceFile) {
+		return r.File
+	}
+	return "github.com/" + r.Repo
 }
 
 // trackedRef is the reference an installed version follows for updates.

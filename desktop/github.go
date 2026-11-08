@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -10,18 +9,10 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/Joh221105/cubby/internal/github"
-	"github.com/Joh221105/cubby/internal/library"
 )
-
-// installLinkEvent tells the UI a cubby://install link was opened.
-const installLinkEvent = "github:install-link"
 
 // updateCheckEvery is how often Cubby asks GitHub about updates while open.
 const updateCheckEvery = 6 * time.Hour
-
-func init() {
-	application.RegisterEvent[string](installLinkEvent)
-}
 
 // GitHubService signs in to GitHub and installs apps from it. Every install
 // and update goes through a review the user accepts in the UI.
@@ -30,13 +21,11 @@ type GitHubService struct {
 	session *github.Session
 	client  *github.Client
 	stop    context.CancelFunc // ends the update checks
-	window  *application.WebviewWindow
 
 	mu          sync.Mutex
 	login       string             // the signed-in account, once known
 	pendingCode github.DeviceCode  // the sign-in code being entered
 	cancelWait  context.CancelFunc // cancels waiting for it
-	link        string             // an install link the UI hasn't taken yet
 }
 
 // Account is the GitHub sign-in as the UI shows it.
@@ -53,16 +42,6 @@ type SignInCode struct {
 	UserCode        string `json:"userCode"`
 	VerificationURI string `json:"verificationUri"`
 	ExpiresIn       int    `json:"expiresIn"` // seconds
-}
-
-// ReviewResult is a review ready to accept, or why there isn't one. Errors
-// come back here rather than as exceptions so the UI can act on them.
-type ReviewResult struct {
-	Review      *library.Review      `json:"review,omitempty"`
-	Import      library.ImportResult `json:"import"`
-	Error       string               `json:"error"`
-	NeedsSignIn bool                 `json:"needsSignIn"` // signing in might help
-	UpToDate    bool                 `json:"upToDate"`
 }
 
 // ServiceStartup connects the library to GitHub and starts checking for
@@ -197,57 +176,7 @@ func (g *GitHubService) PrepareUpdate(ctx context.Context, appID string) ReviewR
 	return reviewResult(review, result, err)
 }
 
-func reviewResult(review library.Review, result library.ImportResult, err error) ReviewResult {
-	if err != nil {
-		return ReviewResult{Import: result, Error: err.Error(),
-			NeedsSignIn: errors.Is(err, library.ErrNeedsSignIn), UpToDate: errors.Is(err, library.ErrUpToDate)}
-	}
-	return ReviewResult{Review: &review, Import: result}
-}
-
-// Install installs an app the user reviewed and accepted.
-func (g *GitHubService) Install(ctx context.Context, reviewID string) AddAppResult {
-	result, err := g.library.lib.Install(ctx, reviewID)
-	out := AddAppResult{Import: result}
-	if err != nil {
-		out.Error = err.Error()
-	}
-	return out
-}
-
-// Discard deletes a review the user declined.
-func (g *GitHubService) Discard(reviewID string) error {
-	return g.library.lib.Discard(reviewID)
-}
-
 // CheckForUpdates asks GitHub about updates now.
 func (g *GitHubService) CheckForUpdates(ctx context.Context) error {
 	return g.library.lib.CheckUpdates(ctx)
-}
-
-// TakeInstallLink returns the install link Cubby was opened with, once, so a
-// link that arrives before the UI loads isn't lost.
-func (g *GitHubService) TakeInstallLink() string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	link := g.link
-	g.link = ""
-	return link
-}
-
-// openInstallLink shows the review for a cubby://install link, opened by the
-// OS or passed to a second copy of Cubby.
-func (g *GitHubService) openInstallLink(link string) {
-	ref, err := github.ParseInstallLink(link)
-	if err != nil {
-		return // not an install link; nothing to show
-	}
-	g.mu.Lock()
-	g.link = ref.String()
-	g.mu.Unlock()
-	application.Get().Event.Emit(installLinkEvent, ref.String())
-	if g.window != nil {
-		g.window.Show()
-		g.window.Focus()
-	}
 }

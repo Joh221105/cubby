@@ -9,8 +9,11 @@ export type {
     App,
     Collection,
     Exit,
+    ExportResult,
     ImportResult,
     Review,
     Source,
-    Update
+    Update,
+    VersionInfo,
+    VersionRef
 } from "./models.js";

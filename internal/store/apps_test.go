@@ -126,3 +126,48 @@ func TestGitHubVersionsKeepTheirSource(t *testing.T) {
 		t.Error("recorded a GitHub version with no commit")
 	}
 }
+
+func TestSwitchingVersions(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	at := time.UnixMilli(1_700_000_000_000)
+	old, _, err := s.RecordImport(ctx, "Serve", Version{AppID: "dev.john.serve", Version: "0.4.0", ContentHash: "aaa",
+		Source: SourceFolder, SourcePath: "/src/serve", ImportedAt: at, SetupStatus: SetupReady})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer, _, err := s.RecordImport(ctx, "Serve Deluxe", Version{AppID: "dev.john.serve", Version: "0.5.0", ContentHash: "bbb",
+		Source: SourceFolder, SourcePath: "/src/serve", ImportedAt: at.Add(time.Hour), SetupStatus: SetupReady})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	versions, err := s.Versions(ctx, "dev.john.serve")
+	if err != nil || len(versions) != 2 || versions[0].ID != newer.ID || versions[1].ID != old.ID {
+		t.Fatalf("Versions() = %+v, %v; want newest first", versions, err)
+	}
+
+	if previous, err := s.PreviousVersions(ctx); err != nil || previous["dev.john.serve"].ID != old.ID {
+		t.Errorf("PreviousVersions() = %+v, %v; want 0.4.0", previous, err)
+	}
+
+	if err := s.SetCurrent(ctx, "dev.john.serve", old.ID, "Serve"); err != nil {
+		t.Fatal(err)
+	}
+	if app, _ := s.App(ctx, "dev.john.serve"); app.Current.ID != old.ID || app.Name != "Serve" {
+		t.Errorf("after switching back: %+v", app)
+	}
+	if previous, _ := s.PreviousVersions(ctx); len(previous) != 0 {
+		t.Errorf("PreviousVersions() on the oldest version = %+v, want none", previous)
+	}
+
+	// Another app's version can't be made current.
+	other, _, err := s.RecordImport(ctx, "Notes", Version{AppID: "dev.john.notes", Version: "1.0.0", ContentHash: "ccc",
+		Source: SourceFolder, SourcePath: "/src/notes", ImportedAt: at, SetupStatus: SetupReady})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetCurrent(ctx, "dev.john.serve", other.ID, "Serve"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("SetCurrent(another app's version) = %v, want ErrNotFound", err)
+	}
+}

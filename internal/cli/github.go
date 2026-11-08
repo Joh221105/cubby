@@ -54,26 +54,42 @@ func importGitHub(cmd *cobra.Command, lib *library.Library, arg string, yes bool
 	if err != nil {
 		return err
 	}
+	return installReviewed(cmd, lib, review, yes)
+}
+
+// installReviewed prints a review, asks unless yes is set, and installs.
+func installReviewed(cmd *cobra.Command, lib *library.Library, review library.Review, yes bool) error {
+	out := cmd.OutOrStdout()
 	if err := writeReview(out, review); err != nil {
 		return err
 	}
 	if !yes {
-		ok, err := confirm(cmd.InOrStdin(), out, "Install?")
+		question := "Install?"
+		if review.Update {
+			question = "Update?"
+		}
+		ok, err := confirm(cmd.InOrStdin(), out, question)
 		if err != nil || !ok {
 			return errors.Join(err, lib.Discard(review.ID))
 		}
 	}
-
-	result, err = lib.Install(ctx, review.ID)
+	result, err := lib.Install(cmd.Context(), review.ID)
 	if err != nil {
 		return err
 	}
+	return reportInstalled(cmd, lib, result, "Installed")
+}
+
+// reportInstalled says what an import or install did, and waits for the
+// app's setup if it has one.
+func reportInstalled(cmd *cobra.Command, lib *library.Library, result library.ImportResult, verb string) error {
+	out := cmd.OutOrStdout()
 	app := result.App
 	if result.Unchanged {
-		_, err = fmt.Fprintf(out, "%s %s is already in your library, unchanged\n", app.Name, app.Version)
+		_, err := fmt.Fprintf(out, "%s %s is already in your library, unchanged\n", app.Name, app.Version)
 		return err
 	}
-	if _, err := fmt.Fprintf(out, "Installed %s %s (%s)\n", app.Name, app.Version, app.ID); err != nil {
+	if _, err := fmt.Fprintf(out, "%s %s %s (%s)\n", verb, app.Name, app.Version, app.ID); err != nil {
 		return err
 	}
 	if app.Status != library.StatusInstalling {
@@ -96,13 +112,19 @@ func writeReview(w io.Writer, r library.Review) error {
 	if network == "" {
 		network = "not declared"
 	}
-	lines := []string{
-		fmt.Sprintf("%s %s %s", action, r.Name, r.Version),
-		fmt.Sprintf("  From        github.com/%s (%s) at %s, commit %s", r.Repo, visibility, r.Ref, r.Commit[:min(7, len(r.Commit))]),
-		fmt.Sprintf("  Publisher   %s", r.Publisher),
-		fmt.Sprintf("  Runtime     %s", r.Runtime),
-		fmt.Sprintf("  Network     %s", network),
+	lines := []string{fmt.Sprintf("%s %s %s", action, r.Name, r.Version)}
+	if r.Source == "file" {
+		lines = append(lines,
+			fmt.Sprintf("  From        %s", r.File),
+			"  Publisher   unknown: .cubby files aren't signed, so only install files from people you trust")
+	} else {
+		lines = append(lines,
+			fmt.Sprintf("  From        github.com/%s (%s) at %s, commit %s", r.Repo, visibility, r.Ref, r.Commit[:min(7, len(r.Commit))]),
+			fmt.Sprintf("  Publisher   %s", r.Publisher))
 	}
+	lines = append(lines,
+		fmt.Sprintf("  Runtime     %s", r.Runtime),
+		fmt.Sprintf("  Network     %s", network))
 	for i, step := range r.Setup {
 		label := ""
 		if i == 0 {

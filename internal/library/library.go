@@ -149,6 +149,16 @@ type App struct {
 	// the user can no longer reach the repository.
 	Update     *Update `json:"update,omitempty"`
 	AccessLost bool    `json:"accessLost"`
+
+	// Previous is the version installed before the current one, which a
+	// rollback returns to; nil if there isn't one.
+	Previous *VersionRef `json:"previous,omitempty"`
+}
+
+// VersionRef names one installed version.
+type VersionRef struct {
+	ID      int64  `json:"id"`
+	Version string `json:"version"`
 }
 
 // Status is what an app's Play button can do.
@@ -218,6 +228,7 @@ type launchHistory struct {
 	playTimes   map[string]time.Duration
 	memberships map[string][]int64
 	collections map[int64]string
+	previous    map[string]store.Version
 }
 
 func (lib *Library) history(ctx context.Context) (launchHistory, error) {
@@ -230,6 +241,9 @@ func (lib *Library) history(ctx context.Context) (launchHistory, error) {
 		return h, err
 	}
 	if h.memberships, err = lib.store.Memberships(ctx); err != nil {
+		return h, err
+	}
+	if h.previous, err = lib.store.PreviousVersions(ctx); err != nil {
 		return h, err
 	}
 	collections, err := lib.store.Collections(ctx)
@@ -256,6 +270,9 @@ func (lib *Library) summarize(a store.App, h launchHistory) App {
 		Screenshots: []string{},
 		Source:      source(a.Current),
 		AddedAt:     a.AddedAt.UnixMilli(),
+	}
+	if p, ok := h.previous[a.ID]; ok {
+		app.Previous = &VersionRef{ID: p.ID, Version: p.Version}
 	}
 	state := lib.updateFor(a.ID)
 	app.Update, app.AccessLost = state.update, state.accessLost
@@ -324,7 +341,9 @@ func (lib *Library) status(a store.App, last store.Session) Status {
 		return StatusRunning
 	case a.Current.SetupStatus == store.SetupFailed:
 		return StatusSetupFailed
-	case a.Current.SetupStatus == store.SetupReady && last.EndReason == store.EndCrashed:
+	// A crash counts against the version that crashed, so rolling back
+	// clears it.
+	case a.Current.SetupStatus == store.SetupReady && last.EndReason == store.EndCrashed && last.VersionID == a.Current.ID:
 		return StatusCrashed
 	case a.Current.SetupStatus == store.SetupReady:
 		return StatusReady

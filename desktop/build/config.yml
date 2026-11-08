@@ -46,5 +46,11 @@ protocols:
   - scheme: cubby
     description: Cubby install link
 
-# .cubby files open in Cubby (registered in milestone M6).
+# .cubby files open in Cubby's install review. The macOS plists declare it as
+# a content type (dev.john.cubby.app-file) as well, which this template doesn't.
 fileAssociations:
+  - ext: cubby
+    name: Cubby.App
+    description: Cubby App
+    iconName: icon
+    role: Viewer

@@ -1630,3 +1630,93 @@ kbd {
 .review__facts .details__sub {
   display: block;
 }
+
+/* ---------- M6: versions ---------- */
+
+.versions {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.versions li {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+}
+
+.versions li.is-current {
+  background: var(--surface-hover);
+}
+
+.versions li div {
+  display: grid;
+}
+
+.versions__number {
+  font-weight: 600;
+}
+
+.versions__current {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.versions .button {
+  padding: 3px 10px;
+  font-size: 13px;
+}
+
+.versions__note {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.crash__actions {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+}
+
+.unsigned {
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.share__file {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.share__file p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.share__saved .link-button {
+  display: inline;
+  padding: 0;
+  font-size: 13px;
+}
+
+.share__warning {
+  display: block;
+  margin-top: 4px;
+  color: var(--warning);
+  font-size: 13px;
+}
+
+.share__panel h3 + .share__file {
+  padding-top: 0;
+  border-top: 0;
+}

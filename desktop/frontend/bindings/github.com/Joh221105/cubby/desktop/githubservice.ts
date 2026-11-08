@@ -37,25 +37,11 @@ export function CheckForUpdates(): $CancellablePromise<void> {
 }
 
 /**
- * Discard deletes a review the user declined.
- */
-export function Discard(reviewID: string): $CancellablePromise<void> {
-    return $Call.ByID(1026837492, reviewID);
-}
-
-/**
  * FinishSignIn waits until the user enters the code from StartSignIn on
  * GitHub, then saves the sign-in to the keychain.
  */
 export function FinishSignIn(): $CancellablePromise<$models.Account> {
     return $Call.ByID(2036775795);
-}
-
-/**
- * Install installs an app the user reviewed and accepted.
- */
-export function Install(reviewID: string): $CancellablePromise<$models.AddAppResult> {
-    return $Call.ByID(2590058241, reviewID);
 }
 
 /**
@@ -86,12 +72,4 @@ export function SignOut(): $CancellablePromise<void> {
  */
 export function StartSignIn(): $CancellablePromise<$models.SignInCode> {
     return $Call.ByID(3736745692);
-}
-
-/**
- * TakeInstallLink returns the install link Cubby was opened with, once, so a
- * link that arrives before the UI loads isn't lost.
- */
-export function TakeInstallLink(): $CancellablePromise<string> {
-    return $Call.ByID(4236810124);
 }

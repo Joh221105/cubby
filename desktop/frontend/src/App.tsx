@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppPage, type AppPageActions } from "./components/AppPage";
 import { CommandPalette } from "./components/CommandPalette";
-import { InstallDialog, Modal, SignInPanel, type InstallStart } from "./components/GitHubInstall";
+import { InstallDialog, Modal, SignInPanel, type InstallStart } from "./components/InstallDialog";
 import { Home } from "./components/Home";
 import { NoticeBanner, type Notice } from "./components/NoticeBanner";
 import { Sidebar } from "./components/Sidebar";
-import type { AddAppOutcome, GitHubAccount, LibraryApp } from "./library/types";
+import type { AddAppOutcome, GitHubAccount, LibraryApp, OpenRequest } from "./library/types";
 import { errorMessage, useLibrary, type LoadState } from "./library/useLibrary";
 import { sidebarGroups } from "./library/view";
 import { useNow } from "./useNow";
@@ -79,15 +79,25 @@ export default function App() {
     void client?.account().then(setAccount).catch(() => undefined); // the sidebar just won't show the account
   }, [client]);
 
-  // cubby://install links, including the one Cubby was opened with.
+  // cubby:// links and .cubby files, including one Cubby was opened with.
   useEffect(() => {
     if (!client) {
       return;
     }
-    const open = (ref: string) => setInstall({ kind: "ref", ref });
-    void client.takeInstallLink().then((ref) => ref && open(ref));
-    return client.onInstallLink(open);
+    const open = (r: OpenRequest) =>
+      setInstall(r.kind === "file" ? { kind: "file", path: r.target } : { kind: "ref", ref: r.target });
+    void client.takeOpenRequest().then((r) => r && open(r));
+    return client.onOpen(open);
   }, [client]);
+
+  const openAppFile = () =>
+    client &&
+    void attempt("Couldn't open the file", async () => {
+      const path = await client.chooseAppFile();
+      if (path) {
+        setInstall({ kind: "file", path });
+      }
+    });
 
   const play = (app: LibraryApp) => {
     if (!client) {
@@ -132,7 +142,25 @@ export default function App() {
     onReviewUpdate: (app) => setInstall({ kind: "update", appId: app.id, name: app.name }),
     onCheckForUpdates: () => void attempt("Couldn't check for updates", () => client.checkForUpdates()),
     onCopy: client.copyText,
+    onUseVersion: (app, version) =>
+      void attempt(`Couldn't switch ${app.name} to ${version.version}`, async () => {
+        await client.useVersion(app.id, version.id);
+        setNotice({ kind: "info", message: `${app.name} is on version ${version.version}. Its data is unchanged.` });
+      }),
+    onUpdateFromSource: (app) =>
+      void attempt(`Couldn't update ${app.name}`, async () => {
+        const outcome = await client.updateFromSource(app.id);
+        if (outcome.kind === "added" && outcome.unchanged) {
+          setNotice({ kind: "info", message: `${app.name} already matches its folder.` });
+        } else {
+          showOutcome(outcome);
+        }
+      }),
+    onExport: (app) =>
+      client.exportApp(app.id).catch((err: unknown) => ({ kind: "failed" as const, message: errorMessage(err) })),
+    onShowFile: (path) => void attempt("Couldn't open the folder", () => client.showFile(path)),
     loadReadme: client.readme,
+    loadVersions: client.versions,
   } : undefined;
 
   return (
@@ -144,6 +172,7 @@ export default function App() {
         onHome={() => setSelectedId(null)}
         onAddFolder={addApp}
         onAddFromGitHub={() => setInstall({ kind: "ref", ref: "" })}
+        onOpenAppFile={openAppFile}
         account={account}
         onSignIn={() => setSigningIn(true)}
         onSignOut={signOut}

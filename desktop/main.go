@@ -10,6 +10,8 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+
+	"github.com/Joh221105/cubby/internal/bundle"
 )
 
 // assets is the built frontend (frontend/dist), compiled into the binary.
@@ -33,17 +35,20 @@ func main() {
 			application.NewServiceWithOptions(library, application.ServiceOptions{Route: appFilesRoute}),
 			application.NewService(gh),
 		},
-		// Opening a cubby:// link while Cubby runs starts a second copy
-		// (on Windows), which hands the link over and quits.
+		// Opening a cubby:// link or a .cubby file while Cubby runs starts a
+		// second copy (on Windows), which hands it over and quits.
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "dev.john.cubby",
 			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
 				for _, arg := range data.Args {
-					gh.openInstallLink(arg)
+					library.openArg(arg)
 				}
 			},
 		},
-		ShouldQuit: library.confirmQuit,
+		// Windows reports a .cubby file Cubby was started with (macOS uses
+		// ApplicationOpenedWithFile below).
+		FileAssociations: []string{bundle.Ext},
+		ShouldQuit:       library.confirmQuit,
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},
@@ -68,9 +73,12 @@ func main() {
 	window.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {
 		library.importDropped(e.Context().DroppedFiles())
 	})
-	gh.window = window
+	library.window = window
 	app.Event.OnApplicationEvent(events.Common.ApplicationLaunchedWithUrl, func(e *application.ApplicationEvent) {
-		gh.openInstallLink(e.Context().URL())
+		library.openArg(e.Context().URL())
+	})
+	app.Event.OnApplicationEvent(events.Common.ApplicationOpenedWithFile, func(e *application.ApplicationEvent) {
+		library.openArg(e.Context().Filename())
 	})
 
 	if err := app.Run(); err != nil {

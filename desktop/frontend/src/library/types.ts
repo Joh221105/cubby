@@ -52,6 +52,19 @@ export interface LibraryApp {
   update?: { ref: string; commit: string };
   /** The user can no longer reach the app's GitHub repository. */
   accessLost: boolean;
+  /** The version installed before the current one, which a rollback returns to. */
+  previous?: { id: number; version: string };
+}
+
+/** One installed version of an app. */
+export interface AppVersion {
+  id: number;
+  version: string;
+  /** Unix milliseconds. */
+  importedAt: number;
+  source: AppSource;
+  setupStatus: "pending" | "installing" | "ready" | "failed";
+  current: boolean;
 }
 
 /** Where an app's current version came from. */
@@ -105,6 +118,9 @@ export type AddAppOutcome =
 /** What installing or updating an app from GitHub will do. Nothing runs until the user accepts. */
 export interface Review {
   id: string;
+  /** For files, `file` is the file's name; files are unsigned, so there's no publisher. */
+  source: "github" | "file";
+  file?: string;
   appId: string;
   name: string;
   version: string;
@@ -150,3 +166,11 @@ export interface SignInCode {
   /** Seconds. */
   expiresIn: number;
 }
+
+/** Something asked Cubby to install an app: a cubby:// link or a .cubby file. */
+export type OpenRequest = { kind: "github"; target: string } | { kind: "file"; target: string };
+
+export type ExportOutcome =
+  | { kind: "canceled" }
+  | { kind: "exported"; path: string; size: number; large: boolean }
+  | { kind: "failed"; message: string };

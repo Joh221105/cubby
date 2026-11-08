@@ -53,6 +53,9 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 | D-043 | The sign-in lives in the OS keychain; `CUBBY_GITHUB_TOKEN` overrides it for scripts | Proposed | 2026-11-07 |
 | D-044 | Update and access checks run at startup and every 6 hours, kept in memory | Proposed | 2026-11-07 |
 | D-045 | `cubby://install` links, with Cubby running as a single instance | Proposed | 2026-11-07 |
+| D-046 | Rolling back switches the current version; nothing is reinstalled and data stays | Proposed | 2026-11-07 |
+| D-047 | `.cubby` files: a zip with a hashed file list, built from a record kept at import | Proposed | 2026-11-07 |
+| D-048 | Links, opened files, and dropped files all become one "open" request for the review | Proposed | 2026-11-07 |
 
 ## Template
 
@@ -520,3 +523,33 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 - **John's reasons:** Not stated yet.
 - **Drafted by Claude, confirm:** Treating the link as "open the review" means a link from anywhere can't run anything without the user reading and accepting it.
 - **Revisit if:** Links need to work for people without Cubby installed; then add a small web page that redirects to `cubby://` and explains how to get Cubby.
+
+## D-046: Rolling back switches the current version; nothing is reinstalled and data stays
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** M6 needs one-click rollback after a broken update, with the app's data intact.
+- **Options considered:** Reinstall the old version from its source; keep every version installed and switch which one is current; snapshot the data folder with each version.
+- **Decision:** Every installed version already keeps its own folder, including its setup output (venv, node_modules, build), so rolling back only changes which version is current. All versions share the app's data folder, which a rollback never touches. A crashed app's page offers "Roll back to <previous version>", and a Versions panel can switch to any version. A crash only counts against the version that crashed, so rolling back clears it. Switching is refused while the app is running or setting up. `cubby versions`, `cubby rollback`, and `cubby update` do the same from a terminal.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** Switching is instant and can't fail halfway, which matters most right after something broke. Copying the data folder on every update would double disk use for data-heavy apps.
+- **Revisit if:** An update changes its data in a way the older version can't read; then consider snapshotting the data folder before updates.
+
+## D-047: `.cubby` files: a zip with a hashed file list, built from a record kept at import
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** Exports must contain only the app's source, not the sharer's setup output or data. But setup writes into the version folder, so the folder alone can't tell the two apart.
+- **Options considered:** Zip the version folder with the default excludes; keep setup output outside the version folder; record the imported files at import time and export exactly those.
+- **Decision:** Each import writes `.cubby/files.json` into the version folder, listing every file with its SHA-256 (the same list the content hash is computed from, so hashes didn't change). An export packs exactly those files, plus a `cubby.json` header holding the app's ID, version, hash, and file list. Opening a file checks the header's hash, every file's SHA-256, and that the zip holds nothing unlisted; it refuses unsafe paths, links that leave the app, and files that unpack past 4 GB. Then the same review as GitHub shows "Publisher: Unknown" because files aren't signed. A file for an installed app ID is reviewed as an update. Versions installed before the record existed export only if their folder still hashes to their recorded content hash.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** The record makes exports exact without changing where setup writes. The recipient gets the sharer's content hash, so the same version is recognizably the same code on both machines. Checking every hash means a damaged or edited file can't install as if it were the original, though without signing (M7) it says nothing about who made it.
+- **Revisit if:** Signing (M7) lands; the header is where the signature goes.
+
+## D-048: Links, opened files, and dropped files all become one "open" request for the review
+
+- **Status:** Proposed · 2026-11-07
+- **Context:** An install review can now start from a `cubby://` link, a double-clicked `.cubby` file, a file dropped on the window, or a second copy of Cubby on Windows passing either one along.
+- **Options considered:** A separate path for each source; one request type that the UI handles in one place.
+- **Decision:** All of them become an `OpenRequest` (a GitHub ref or a file path), held until the UI takes it and announced with an event. The UI opens the same install dialog for both kinds. `.cubby` is registered as a document type on macOS (an exported content type, `dev.john.cubby.app-file`) and in the Windows installer.
+- **John's reasons:** Not stated yet.
+- **Drafted by Claude, confirm:** One path means every way in ends at the same review, which is the rule that nothing installs without the user reading it.
+- **Revisit if:** A request should do something other than open a review, such as launching an installed app from a link.

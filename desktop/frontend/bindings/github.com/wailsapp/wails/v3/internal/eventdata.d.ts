@@ -12,8 +12,8 @@ import type * as main$0 from "../../../../Joh221105/cubby/desktop/models.js";
 declare module "@wailsio/runtime" {
     namespace Events {
         interface CustomEvents {
-            "github:install-link": string;
             "library:imported": main$0.AddAppResult;
+            "library:open": main$0.OpenRequest;
         }
     }
 }

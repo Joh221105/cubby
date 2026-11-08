@@ -41,6 +41,13 @@ export function Apps(): $CancellablePromise<library$0.App[] | null> {
 }
 
 /**
+ * ChooseAppFile asks the user for a .cubby file; "" means they canceled.
+ */
+export function ChooseAppFile(): $CancellablePromise<string> {
+    return $Call.ByID(3435950964);
+}
+
+/**
  * Collections lists every collection, including empty ones.
  */
 export function Collections(): $CancellablePromise<library$0.Collection[] | null> {
@@ -52,6 +59,28 @@ export function Collections(): $CancellablePromise<library$0.Collection[] | null
  */
 export function DeleteCollection(id: number): $CancellablePromise<void> {
     return $Call.ByID(3280660749, id);
+}
+
+/**
+ * Discard deletes a review the user declined.
+ */
+export function Discard(reviewID: string): $CancellablePromise<void> {
+    return $Call.ByID(2723156936, reviewID);
+}
+
+/**
+ * Export asks where to save, then writes the app's current version to a
+ * .cubby file there.
+ */
+export function Export(appID: string): $CancellablePromise<$models.ExportResult> {
+    return $Call.ByID(2615382068, appID);
+}
+
+/**
+ * Install installs an app the user reviewed and accepted.
+ */
+export function Install(reviewID: string): $CancellablePromise<$models.AddAppResult> {
+    return $Call.ByID(220967381, reviewID);
 }
 
 /**
@@ -74,6 +103,14 @@ export function OpenLog(id: string): $CancellablePromise<void> {
  */
 export function OpenSetupLog(id: string): $CancellablePromise<void> {
     return $Call.ByID(571170235, id);
+}
+
+/**
+ * PrepareFile unpacks a .cubby file and returns what it will run. Nothing
+ * runs until Install is called with the review's ID.
+ */
+export function PrepareFile(path: string): $CancellablePromise<$models.ReviewResult> {
+    return $Call.ByID(2501664507, path);
 }
 
 /**
@@ -112,6 +149,13 @@ export function SetFavorite(appID: string, favorite: boolean): $CancellablePromi
 }
 
 /**
+ * ShowFile opens the folder holding path in Finder or Explorer.
+ */
+export function ShowFile(path: string): $CancellablePromise<void> {
+    return $Call.ByID(3921821517, path);
+}
+
+/**
  * Status returns where the library lives and its database schema version.
  */
 export function Status(): $CancellablePromise<$models.Status> {
@@ -123,4 +167,34 @@ export function Status(): $CancellablePromise<$models.Status> {
  */
 export function Stop(id: string): $CancellablePromise<void> {
     return $Call.ByID(713996486, id);
+}
+
+/**
+ * TakeOpenRequest returns the install Cubby was asked to show before the UI
+ * was ready for it, once. Requests that arrive later come as events too.
+ */
+export function TakeOpenRequest(): $CancellablePromise<$models.OpenRequest | null> {
+    return $Call.ByID(291988718);
+}
+
+/**
+ * UpdateFromSource imports an app again from the folder it came from.
+ */
+export function UpdateFromSource(appID: string): $CancellablePromise<$models.AddAppResult> {
+    return $Call.ByID(1029943054, appID);
+}
+
+/**
+ * UseVersion switches an app to another installed version, such as rolling
+ * back a broken update.
+ */
+export function UseVersion(appID: string, versionID: number): $CancellablePromise<void> {
+    return $Call.ByID(2126118707, appID, versionID);
+}
+
+/**
+ * Versions lists an app's installed versions, newest first.
+ */
+export function Versions(appID: string): $CancellablePromise<library$0.VersionInfo[] | null> {
+    return $Call.ByID(1166425107, appID);
 }

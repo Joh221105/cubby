@@ -11,6 +11,8 @@ export {
 export type {
     Account,
     AddAppResult,
+    ExportResult,
+    OpenRequest,
     ReviewResult,
     SignInCode,
     Status

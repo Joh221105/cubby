@@ -7,7 +7,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/Joh221105/cubby/internal/layout"
 	"github.com/Joh221105/cubby/internal/library"
 	"github.com/Joh221105/cubby/internal/manifest"
 )
@@ -15,7 +14,7 @@ import (
 func newImportCmd() *cobra.Command {
 	var yes bool
 	cmd := &cobra.Command{
-		Use:   "import <path | github:owner/repo[@ref]>",
+		Use:   "import <path | file.cubby | github:owner/repo[@ref]>",
 		Short: "Add an app to your library",
 		Long: `Import copies the app at path (its folder, or the cubby.toml inside it) into
 your library as a new version. Importing code that hasn't changed does nothing,
@@ -24,54 +23,43 @@ and the previous version is kept.
 It also installs apps from GitHub, given github:owner/repo, a github.com URL,
 or a cubby:// install link. Cubby picks the latest release, or the default
 branch if there are none; add @tag, @branch, or @commit to choose. It shows what
-the app will run and asks before installing.`,
+the app will run and asks before installing.
+
+A .cubby file (from cubby export) gets the same review; a newer file for an
+app you have installs as an update.`,
 		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) (err error) {
-			ctx := cmd.Context()
-			l, err := layout.Default()
-			if err != nil {
-				return err
-			}
-			lib, err := library.Open(ctx, l, nil)
-			if err != nil {
-				return err
-			}
-			defer func() { err = errors.Join(err, lib.Close()) }()
-			if isGitHubRef(args[0]) {
-				return importGitHub(cmd, lib, args[0], yes)
-			}
-
-			result, err := lib.Import(ctx, args[0])
-			out := cmd.OutOrStdout()
-			if werr := writeDiagnostics(out, result.Diagnostics); werr != nil {
-				return werr
-			}
-			switch {
-			case errors.Is(err, library.ErrInvalidManifest):
-				_, err = fmt.Fprintf(out, "Not imported: %s\n", plural(result.Diagnostics.Count(manifest.SeverityError), "error"))
-				return errors.Join(err, errReported)
-			case errors.Is(err, fs.ErrNotExist):
-				return fmt.Errorf("no %s found at %s", manifest.FileName, args[0])
-			case err != nil:
-				return err
-			}
-
-			app := result.App
-			if result.Unchanged {
-				_, err = fmt.Fprintf(out, "%s %s is already in your library, unchanged\n", app.Name, app.Version)
-				return err
-			}
-			if _, err := fmt.Fprintf(out, "Imported %s %s (%s)\n", app.Name, app.Version, app.ID); err != nil {
-				return err
-			}
-			if app.Status != library.StatusInstalling {
-				return nil
-			}
-			return waitForSetup(cmd, lib, app.ID)
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withLibrary(cmd, func(lib *library.Library) error {
+				if isGitHubRef(args[0]) {
+					return importGitHub(cmd, lib, args[0], yes)
+				}
+				if isBundle(args[0]) {
+					return importBundle(cmd, lib, args[0], yes)
+				}
+				return importFolder(cmd, lib, args[0])
+			})
 		},
 	}
-	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "install from GitHub without asking")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "install from GitHub or a .cubby file without asking")
 	return cmd
+}
+
+func importFolder(cmd *cobra.Command, lib *library.Library, path string) error {
+	result, err := lib.Import(cmd.Context(), path)
+	out := cmd.OutOrStdout()
+	if werr := writeDiagnostics(out, result.Diagnostics); werr != nil {
+		return werr
+	}
+	switch {
+	case errors.Is(err, library.ErrInvalidManifest):
+		_, err = fmt.Fprintf(out, "Not imported: %s\n", plural(result.Diagnostics.Count(manifest.SeverityError), "error"))
+		return errors.Join(err, errReported)
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("no %s found at %s", manifest.FileName, path)
+	case err != nil:
+		return err
+	}
+	return reportInstalled(cmd, lib, result, "Imported")
 }
 
 // waitForSetup waits for an imported app's setup, which downloads toolchains

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -193,4 +194,78 @@ func scanVersionInto(row scanner, prefix ...any) (Version, error) {
 	v.SourcePath, v.Repo, v.CommitSHA, v.SourceRef = sourcePath.String, repo.String, commit.String, ref.String
 	v.ImportedAt = time.UnixMilli(importedAt)
 	return v, nil
+}
+
+// Versions returns every installed version of an app, newest first.
+func (s *Store) Versions(ctx context.Context, appID string) ([]Version, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+versionColumns+` FROM versions
+		WHERE app_id = ? ORDER BY imported_at DESC, id DESC`, appID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck // closing a read-only result set can't lose data
+
+	var versions []Version
+	for rows.Next() {
+		v, err := scanVersionInto(rows)
+		if err != nil {
+			return nil, err
+		}
+		versions = append(versions, v)
+	}
+	return versions, rows.Err()
+}
+
+// SetCurrent makes an installed version the app's current one, under the
+// name that version's manifest gives the app. It returns ErrNotFound if the
+// version isn't one of the app's.
+func (s *Store) SetCurrent(ctx context.Context, appID string, versionID int64, name string) error {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE apps SET current_version_id = ?, name = ?
+		WHERE id = ? AND EXISTS (SELECT 1 FROM versions WHERE id = ? AND app_id = ?)`,
+		versionID, name, appID, versionID, appID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return errors.Join(err, fmt.Errorf("version %d of %s: %w", versionID, appID, ErrNotFound))
+	}
+	return nil
+}
+
+// PreviousVersions returns, for each app with one, the version installed
+// just before its current one: what a rollback goes back to.
+func (s *Store) PreviousVersions(ctx context.Context) (map[string]Version, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT `+prefixed("v", versionColumns)+`
+		FROM versions v
+		JOIN apps a ON a.id = v.app_id
+		JOIN versions c ON c.id = a.current_version_id
+		WHERE v.imported_at < c.imported_at OR (v.imported_at = c.imported_at AND v.id < c.id)
+		ORDER BY v.app_id, v.imported_at DESC, v.id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck // closing a read-only result set can't lose data
+
+	previous := make(map[string]Version)
+	for rows.Next() {
+		v, err := scanVersionInto(rows)
+		if err != nil {
+			return nil, err
+		}
+		if _, seen := previous[v.AppID]; !seen {
+			previous[v.AppID] = v
+		}
+	}
+	return previous, rows.Err()
+}
+
+// prefixed qualifies each column in a comma-separated list with a table alias.
+func prefixed(alias, columns string) string {
+	parts := strings.Split(columns, ",")
+	for i, p := range parts {
+		parts[i] = alias + "." + strings.TrimSpace(p)
+	}
+	return strings.Join(parts, ", ")
 }

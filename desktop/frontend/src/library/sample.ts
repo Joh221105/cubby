@@ -1,7 +1,7 @@
 // A made-up library for designing the UI in a browser (`npm run dev`).
 // It is only loaded in development, never in the desktop app.
 import type { LibraryClient } from "./client";
-import type { GitHubAccount, Library, LibraryApp, Review, ReviewOutcome } from "./types";
+import type { AppVersion, GitHubAccount, Library, LibraryApp, Review, ReviewOutcome } from "./types";
 import { pressPlay } from "./view";
 
 /**
@@ -22,6 +22,27 @@ export function sampleClient(now: number): LibraryClient {
   const press = async (id: string) => updateApp(id, (app) => pressPlay(app, Date.now()));
   const collectionName = (id: number) => library.collections.find((c) => c.id === id)?.name ?? "";
   let account: GitHubAccount = { available: true, signedIn: false, login: "" };
+  // Each app's versions, newest first, made up on first look.
+  const histories = new Map<string, AppVersion[]>();
+  const historyOf = (app: LibraryApp): AppVersion[] => {
+    let history = histories.get(app.id);
+    if (!history) {
+      const version = (id: number, v: string, daysAgo: number, current: boolean): AppVersion => ({
+        id,
+        version: v,
+        importedAt: now - daysAgo * DAY,
+        source: app.source,
+        setupStatus: "ready",
+        current,
+      });
+      history = [version(3, app.version, 2, true)];
+      if (app.previous) {
+        history.push(version(app.previous.id, app.previous.version, 20, false));
+      }
+      histories.set(app.id, history);
+    }
+    return history;
+  };
   const reviews = new Map<string, Review>();
   const prepare = async (ref: string, update?: LibraryApp): Promise<ReviewOutcome> => {
     await delay(700);
@@ -59,6 +80,35 @@ export function sampleClient(now: number): LibraryClient {
     openLog: async () => undefined,
     openSetupLog: async () => undefined,
     readme: async (id) => sampleReadme(library.apps.find((app) => app.id === id)?.name ?? "App"),
+    async versions(id) {
+      const app = library.apps.find((a) => a.id === id);
+      return app ? historyOf(app) : [];
+    },
+    async useVersion(id, versionId) {
+      const app = library.apps.find((a) => a.id === id);
+      if (!app) {
+        return;
+      }
+      const history = historyOf(app).map((v) => ({ ...v, current: v.id === versionId }));
+      histories.set(id, history);
+      const at = history.findIndex((v) => v.current);
+      const target = history[at];
+      const older = history[at + 1];
+      if (target) {
+        updateApp(id, (a) => ({
+          ...a,
+          version: target.version,
+          previous: older && { id: older.id, version: older.version },
+          status: a.status === "crashed" ? "ready" : a.status,
+        }));
+      }
+    },
+    updateFromSource: async (id) => {
+      const app = library.apps.find((a) => a.id === id);
+      return app
+        ? { kind: "added", app, unchanged: true, warnings: [] }
+        : { kind: "failed", message: "not found", diagnostics: [] };
+    },
     setFavorite: async (id, favorite) => updateApp(id, (app) => ({ ...app, favorite })),
     async addToCollection(appId, name) {
       const existing = library.collections.find((c) => c.name.toLowerCase() === name.trim().toLowerCase());
@@ -146,8 +196,32 @@ export function sampleClient(now: number): LibraryClient {
     },
     discard: async (reviewId) => void reviews.delete(reviewId),
     checkForUpdates: () => delay(600),
-    onInstallLink: () => () => undefined,
-    takeInstallLink: async () => "",
+    chooseAppFile: async () => "/Users/friend/Downloads/Interactive-Textbook-1.1.0.cubby",
+    async prepareFile(path) {
+      await delay(400);
+      const review: Review = {
+        ...sampleReview("john/textbook", library.apps.find((a) => a.id === "dev.john.textbook")),
+        source: "file",
+        file: path.split("/").at(-1),
+        publisher: "",
+        repo: "",
+        url: "",
+        ref: "",
+        commit: "",
+        private: false,
+      };
+      reviews.set(review.id, review);
+      return { kind: "review", review };
+    },
+    async exportApp(id) {
+      await delay(300);
+      const app = library.apps.find((a) => a.id === id);
+      const name = `${app?.name.replaceAll(" ", "-") ?? id}-${app?.version ?? "1.0.0"}.cubby`;
+      return { kind: "exported", path: `/Users/john/Downloads/${name}`, size: 182_000, large: false };
+    },
+    showFile: async () => undefined,
+    onOpen: () => () => undefined,
+    takeOpenRequest: async () => null,
   };
 }
 
@@ -179,6 +253,7 @@ function sampleReview(repo: string, update?: LibraryApp): Review {
   const title = name.replace(/[-_]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
   return {
     id: Math.random().toString(36).slice(2),
+    source: "github",
     appId: update?.id ?? `dev.${owner}.${name}`,
     name: update?.name ?? title,
     version: update ? "0.5.0" : "1.0.0",
@@ -326,6 +401,8 @@ export function sampleLibrary(now: number): Library {
         summary: "Family recipes, scaled to any serving size",
         runtime: "node",
         status: "crashed",
+        version: "1.1.0",
+        previous: { id: 2, version: "1.0.0" },
         lastLaunchedAt: now - 45 * DAY,
         logPath: "~/Library/Application Support/Cubby/logs/dev.john.recipes/launch.log",
         lastExit: {

@@ -106,15 +106,19 @@ func (lib *Library) install(src string, m *manifest.Manifest, origin store.Versi
 
 	files := filepath.Join(staging, "files")
 	exclude := append(slices.Clone(snapshot.DefaultExclude), m.Package.Exclude...)
-	hash, err := snapshot.Copy(src, files, exclude)
+	snap, err := snapshot.Copy(src, files, exclude)
 	if err != nil {
+		return store.Version{}, err
+	}
+	// The record of what was copied lets exports leave out setup output.
+	if err := snapshot.WriteIndex(files, snap); err != nil {
 		return store.Version{}, err
 	}
 
 	v := origin
 	v.AppID = m.App.ID
 	v.Version = m.App.Version
-	v.ContentHash = hash
+	v.ContentHash = snap.Hash
 	v.ImportedAt = time.Now()
 	v.SetupStatus = store.SetupReady
 	if needsSetup(m) {
@@ -126,6 +130,9 @@ func (lib *Library) install(src string, m *manifest.Manifest, origin store.Versi
 		return v, err
 	case err != nil:
 		return store.Version{}, err
+	case !snapshot.HasIndex(lib.versionDir(v)):
+		// Installed before Cubby kept a record; this copy has the same files.
+		return v, snapshot.WriteIndex(lib.versionDir(v), snap)
 	default:
 		return v, nil // already installed
 	}

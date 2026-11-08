@@ -65,6 +65,12 @@ export interface App {
      */
     "update"?: Update | null;
     "accessLost": boolean;
+
+    /**
+     * Previous is the version installed before the current one, which a
+     * rollback returns to; nil if there isn't one.
+     */
+    "previous"?: VersionRef | null;
 }
 
 /**
@@ -95,6 +101,19 @@ export interface Exit {
 }
 
 /**
+ * ExportResult reports a written .cubby file.
+ */
+export interface ExportResult {
+    "path": string;
+    "size": number;
+
+    /**
+     * Large is true for files over LargeExport.
+     */
+    "large": boolean;
+}
+
+/**
  * ImportResult reports what an import did.
  */
 export interface ImportResult {
@@ -116,11 +135,18 @@ export interface ImportResult {
 }
 
 /**
- * Review is what the user sees before anything from GitHub runs: who
- * publishes the app and exactly what it will run.
+ * Review is what the user sees before an app from GitHub or a .cubby file
+ * runs: where it comes from and exactly what it will run.
  */
 export interface Review {
     "id": string;
+
+    /**
+     * Source is "github" or "file". For files, File is the file's name;
+     * files are unsigned, so there's no publisher.
+     */
+    "source": string;
+    "file"?: string;
     "appId": string;
     "name": string;
     "version": string;
@@ -236,4 +262,28 @@ export enum Status {
 export interface Update {
     "ref": string;
     "commit": string;
+}
+
+/**
+ * VersionInfo is one installed version of an app, for its version history.
+ */
+export interface VersionInfo {
+    "id": number;
+    "version": string;
+
+    /**
+     * ImportedAt is Unix milliseconds.
+     */
+    "importedAt": number;
+    "source": Source;
+    "setupStatus": string;
+    "current": boolean;
+}
+
+/**
+ * VersionRef names one installed version.
+ */
+export interface VersionRef {
+    "id": number;
+    "version": string;
 }

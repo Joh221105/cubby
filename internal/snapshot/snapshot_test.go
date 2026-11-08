@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -39,11 +40,11 @@ func TestCopyHashDependsOnContentOnly(t *testing.T) {
 	content := map[string]string{"cubby.toml": "schema = 1", "site/index.html": "<h1>hi</h1>"}
 	hashOf := func(src string) string {
 		t.Helper()
-		h, err := Copy(src, filepath.Join(t.TempDir(), "copy"), DefaultExclude)
+		snap, err := Copy(src, filepath.Join(t.TempDir(), "copy"), DefaultExclude)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return h
+		return snap.Hash
 	}
 
 	a := tree(t, content)
@@ -94,7 +95,7 @@ func TestCopyKeepsExecutableBits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if execHash == plainHash {
+	if execHash.Hash == plainHash.Hash {
 		t.Error("the executable bit didn't change the hash")
 	}
 }
@@ -172,4 +173,38 @@ func files(t *testing.T, root string) []string {
 		t.Fatal(err)
 	}
 	return out
+}
+
+func TestCopyListsWhatItCopied(t *testing.T) {
+	src := tree(t, map[string]string{"cubby.toml": "schema = 1", "site/index.html": "<h1>hi</h1>", ".git/HEAD": "x"})
+	dst := filepath.Join(t.TempDir(), "copy")
+	snap, err := Copy(src, dst, DefaultExclude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Files) != 2 || snap.Files[0].Path != "cubby.toml" || snap.Files[1].Path != "site/index.html" ||
+		snap.Files[1].SHA256 == "" || snap.Hash != Digest(snap.Files) {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+
+	// The record survives in the copy, and setup output added later isn't in it.
+	if err := WriteIndex(dst, snap); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dst, "dist"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	back, err := ReadIndex(dst)
+	if err != nil || back.Hash != snap.Hash || len(back.Files) != 2 {
+		t.Errorf("ReadIndex() = %+v, %v", back, err)
+	}
+	if _, err := ReadIndex(t.TempDir()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("ReadIndex() without a record = %v, want fs.ErrNotExist", err)
+	}
+
+	// Copying the copy ignores the record, so the hash is unchanged.
+	again, err := Copy(dst, filepath.Join(t.TempDir(), "again"), append(DefaultExclude, "dist"))
+	if err != nil || again.Hash != snap.Hash {
+		t.Errorf("copying the copy = %v, %v; want the same hash", again.Hash, err)
+	}
 }

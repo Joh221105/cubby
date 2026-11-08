@@ -4,11 +4,17 @@ import type { AddAppOutcome, Diagnostic, GitHubAccount, Review, SignInCode } fro
 import { errorMessage } from "../library/useLibrary";
 import { networkLabels } from "../library/view";
 
-/** What the install dialog starts from: a repository to fetch, or an app to update. */
-export type InstallStart = { kind: "ref"; ref: string } | { kind: "update"; appId: string; name: string };
+/** What the install dialog starts from: a repository to fetch, a .cubby file, or a GitHub app to update. */
+export type InstallStart =
+  | { kind: "ref"; ref: string }
+  | { kind: "file"; path: string }
+  | { kind: "update"; appId: string; name: string };
+
+type FetchFailure = { message: string; diagnostics: Diagnostic[]; needsSignIn: boolean };
 
 type Step =
-  | { kind: "enter"; error?: { message: string; diagnostics: Diagnostic[]; needsSignIn: boolean } }
+  | { kind: "enter"; error?: FetchFailure }
+  | { kind: "failed"; error: FetchFailure }
   | { kind: "fetching" }
   | { kind: "review"; review: Review }
   | { kind: "installing"; review: Review }
@@ -16,9 +22,10 @@ type Step =
   | { kind: "sign-in" };
 
 /**
- * Installs or updates an app from GitHub: fetch it, show exactly what it
- * will run, and install only when the user says so. Signing in happens in
- * place when a private repository needs it, then the fetch is retried.
+ * Installs or updates an app from GitHub or a .cubby file: fetch or unpack
+ * it, show exactly what it will run, and install only when the user says so.
+ * Signing in happens in place when a private repository needs it, then the
+ * fetch is retried.
  */
 export function InstallDialog({
   client,
@@ -43,15 +50,14 @@ export function InstallDialog({
   // the "fetching" step first.
   const request = useCallback(
     (target: string) =>
-      (start.kind === "update" ? client.prepareUpdate(start.appId) : client.prepareGitHub(target)).then(
+      prepare(client, start, target).then(
         (outcome) => {
           if (outcome.kind === "review") {
             reviewId.current = outcome.review.id;
           }
-          setStep(outcome.kind === "failed" ? { kind: "enter", error: outcome } : outcome);
+          setStep(outcome.kind === "failed" ? failure(start, outcome) : outcome);
         },
-        (err: unknown) =>
-          setStep({ kind: "enter", error: { message: errorMessage(err), diagnostics: [], needsSignIn: false } }),
+        (err: unknown) => setStep(failure(start, { message: errorMessage(err), diagnostics: [], needsSignIn: false })),
       ),
     [client, start],
   );
@@ -60,9 +66,9 @@ export function InstallDialog({
     void request(target);
   };
 
-  // Links and updates fetch straight away; the first step is already "fetching".
+  // Links, files, and updates fetch straight away; the first step is already "fetching".
   useEffect(() => {
-    if (start.kind === "update" || start.ref) {
+    if (start.kind !== "ref" || start.ref) {
       void request(start.kind === "ref" ? start.ref : "");
     }
   }, [start, request]);
@@ -82,8 +88,9 @@ export function InstallDialog({
     onDone(await client.install(review.id).catch((err: unknown) => failedOutcome(err)));
   };
 
-  const title =
-    start.kind === "update" ? `Update ${start.name}` : step.kind === "review" && step.review.update ? "Update from GitHub" : "Install from GitHub";
+  const update = start.kind === "update" || (step.kind === "review" && step.review.update);
+  const from = start.kind === "file" ? "a file" : "GitHub";
+  const title = start.kind === "update" ? `Update ${start.name}` : `${update ? "Update" : "Install"} from ${from}`;
 
   return (
     <Modal title={title} onClose={close}>
@@ -122,7 +129,20 @@ export function InstallDialog({
         </form>
       )}
 
-      {step.kind === "fetching" && <p className="install__busy">Downloading from GitHub…</p>}
+      {step.kind === "fetching" && (
+        <p className="install__busy">{start.kind === "file" ? "Checking the file…" : "Downloading from GitHub…"}</p>
+      )}
+
+      {step.kind === "failed" && (
+        <>
+          <FetchError error={step.error} onSignIn={() => setStep({ kind: "sign-in" })} />
+          <div className="modal__actions">
+            <button type="button" className="button button--primary" autoFocus onClick={close}>
+              Close
+            </button>
+          </div>
+        </>
+      )}
 
       {step.kind === "up-to-date" && (
         <>
@@ -170,17 +190,27 @@ export function InstallDialog({
   );
 }
 
+function prepare(client: LibraryClient, start: InstallStart, target: string) {
+  switch (start.kind) {
+    case "update":
+      return client.prepareUpdate(start.appId);
+    case "file":
+      return client.prepareFile(start.path);
+    case "ref":
+      return client.prepareGitHub(target);
+  }
+}
+
+/** Where a failed fetch goes: back to the repository field, or, for files and updates, an error to close. */
+function failure(start: InstallStart, error: FetchFailure): Step {
+  return start.kind === "ref" ? { kind: "enter", error } : { kind: "failed", error };
+}
+
 function failedOutcome(err: unknown): AddAppOutcome {
   return { kind: "failed", message: errorMessage(err), diagnostics: [] };
 }
 
-function FetchError({
-  error,
-  onSignIn,
-}: {
-  error: { message: string; diagnostics: Diagnostic[]; needsSignIn: boolean };
-  onSignIn: () => void;
-}) {
+function FetchError({ error, onSignIn }: { error: FetchFailure; onSignIn: () => void }) {
   return (
     <div className="install__error" role="alert">
       <p>{sentence(error.message)}</p>
@@ -230,17 +260,33 @@ function ReviewDetails({ review }: { review: Review }) {
       )}
 
       <dl className="review__facts">
-        <dt>Publisher</dt>
-        <dd>
-          {review.publisher} <span className="details__sub">verified by GitHub as the repository owner</span>
-        </dd>
-        <dt>Repository</dt>
-        <dd>
-          github.com/{review.repo} <VisibilityBadge isPrivate={review.private} />
-          <span className="details__sub">
-            {review.ref} · commit {review.commit.slice(0, 7)}
-          </span>
-        </dd>
+        {review.source === "file" ? (
+          <>
+            <dt>File</dt>
+            <dd>{review.file}</dd>
+            <dt>Publisher</dt>
+            <dd>
+              <span className="unsigned">Unknown</span>
+              <span className="details__sub">
+                .cubby files aren't signed, so Cubby can't tell who made this one. Only install files from people you trust.
+              </span>
+            </dd>
+          </>
+        ) : (
+          <>
+            <dt>Publisher</dt>
+            <dd>
+              {review.publisher} <span className="details__sub">verified by GitHub as the repository owner</span>
+            </dd>
+            <dt>Repository</dt>
+            <dd>
+              github.com/{review.repo} <VisibilityBadge isPrivate={review.private} />
+              <span className="details__sub">
+                {review.ref} · commit {review.commit.slice(0, 7)}
+              </span>
+            </dd>
+          </>
+        )}
         <dt>Runtime</dt>
         <dd>{review.runtime}</dd>
         <dt>Network</dt>

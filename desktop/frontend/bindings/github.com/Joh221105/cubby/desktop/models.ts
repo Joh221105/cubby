@@ -36,6 +36,31 @@ export interface AddAppResult {
 }
 
 /**
+ * ExportResult reports an export. Like AddAppResult, failures come back as
+ * Error so the UI can show them.
+ */
+export interface ExportResult {
+    "canceled": boolean;
+    "file": library$0.ExportResult;
+    "error": string;
+}
+
+/**
+ * OpenRequest is an app to show the install review for.
+ */
+export interface OpenRequest {
+    /**
+     * "github" or "file"
+     */
+    "kind": string;
+
+    /**
+     * owner/repo[@ref], or a file path
+     */
+    "target": string;
+}
+
+/**
  * ReviewResult is a review ready to accept, or why there isn't one. Errors
  * come back here rather than as exceptions so the UI can act on them.
  */
