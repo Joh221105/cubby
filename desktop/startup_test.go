@@ -91,7 +91,7 @@ func TestAnOpenErrorIsLoggedShownAndSetsTheExitCode(t *testing.T) {
 			if !tt.dialogs {
 				host.onStart, host.show, host.run = nil, nil, nil
 			}
-			reportOpenError(host, tt.err, func() []OpenRequest { return nil })
+			reportOpenError(host, tt.err, func() []OpenRequest { return []OpenRequest{{Kind: openGitHub, Target: "john/serve"}} })
 
 			if !strings.Contains(logged.String(), tt.err.Error()) {
 				t.Errorf("log = %q, want the error", logged.String())
@@ -101,6 +101,9 @@ func TestAnOpenErrorIsLoggedShownAndSetsTheExitCode(t *testing.T) {
 			}
 			if title != tt.title || !strings.Contains(message, tt.shown) {
 				t.Errorf("shown %q, %q; want %q, %q", title, message, tt.title, tt.shown)
+			}
+			if tt.dialogs && !strings.Contains(message, "john/serve wasn't installed") {
+				t.Errorf("message = %q, want what Cubby was opened with", message)
 			}
 			if (quits > 0) != tt.quits {
 				t.Errorf("quit %d times, want %v", quits, tt.quits)
