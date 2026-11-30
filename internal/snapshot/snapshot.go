@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"unicode"
 )
 
 // DefaultExclude is never copied, on top of an app's [package].exclude:
@@ -79,7 +80,7 @@ func Digest(files []File) string {
 // An exclude pattern without a slash matches a file or folder name at any
 // depth ("dist"); a pattern with a slash matches a path from the app's root
 // ("assets/raw"). Both use path.Match syntax. Excluding a folder skips
-// everything inside it.
+// everything inside it. Cubby's own folder is never copied (see Reserved).
 func Copy(src, dst string, exclude []string) (Snapshot, error) {
 	if err := os.Mkdir(dst, 0o755); err != nil {
 		return Snapshot{}, err
@@ -98,7 +99,7 @@ func Copy(src, dst string, exclude []string) (Snapshot, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if excluded(rel, exclude) {
+		if Reserved(rel) || excluded(rel, exclude) {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
@@ -191,6 +192,21 @@ func copyFile(src, dst string, perm fs.FileMode) (sum []byte, err error) {
 		return nil, err
 	}
 	return h.Sum(nil), nil
+}
+
+// Reserved reports whether rel, a slash-separated path from the app's root,
+// is Cubby's own .cubby folder or in it, under any name a file system could
+// take for it: in capitals, with the trailing dots and spaces Windows drops,
+// or with the invisible characters older Mac disks ignore.
+func Reserved(rel string) bool {
+	top, _, _ := strings.Cut(rel, "/")
+	top = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, top)
+	return strings.EqualFold(strings.TrimRight(top, " ."), path.Dir(IndexPath))
 }
 
 // excluded reports whether rel, a slash-separated path from the app's root,

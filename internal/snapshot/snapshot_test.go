@@ -358,3 +358,69 @@ func benchmarkCopy(b *testing.B, files map[string]string) {
 		b.StartTimer()
 	}
 }
+
+func TestCopyNeverCopiesCubbysOwnFolder(t *testing.T) {
+	for _, name := range []string{".cubby", ".Cubby", ".CUBBY", ".cubby.", ".cubby ", ".Cubby. .", ".cub\u200cby"} {
+		if runtime.GOOS == "windows" && strings.TrimRight(name, " .") != name {
+			continue // Windows can't hold it
+		}
+		src := tree(t, map[string]string{"cubby.toml": "", name + "/files.json": "x", "site/cubby": "kept"})
+		snap, err := Copy(src, filepath.Join(t.TempDir(), "copy"), nil)
+		if err != nil || len(snap.Files) != 2 {
+			t.Errorf("with a %q folder, Copy() = %+v, %v", name, snap.Files, err)
+		}
+	}
+}
+
+func TestWriteIndexDoesNotFollowLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks on Windows needs extra privileges")
+	}
+	snap := Snapshot{Hash: Digest(nil), Files: []File{}}
+	outside := tree(t, map[string]string{"files.json": "safe"})
+	for name, plant := range map[string]func(dir string){
+		"a linked file":         func(dir string) { link(t, "../run.sh", filepath.Join(dir, ".cubby", "files.json")) },
+		"a dangling link":       func(dir string) { link(t, "../new.sh", filepath.Join(dir, ".cubby", "files.json")) },
+		"a linked folder":       func(dir string) { link(t, "sub", filepath.Join(dir, ".cubby")) },
+		"a folder linked away":  func(dir string) { link(t, outside, filepath.Join(dir, ".cubby")) },
+		"a file for the folder": func(dir string) { _ = os.WriteFile(filepath.Join(dir, ".cubby"), nil, 0o644) },
+	} {
+		dir := tree(t, map[string]string{"run.sh": "safe", "sub/files.json": "safe"})
+		plant(dir)
+		if err := WriteIndex(dir, snap); err == nil {
+			if _, err := ReadIndex(dir); err != nil {
+				t.Errorf("%s: ReadIndex() after WriteIndex() = %v", name, err)
+			}
+		} else if strings.HasSuffix(name, "link") {
+			t.Errorf("%s: WriteIndex() = %v", name, err)
+		}
+		for _, f := range []string{filepath.Join(dir, "run.sh"), filepath.Join(dir, "sub", "files.json"), filepath.Join(outside, "files.json")} {
+			if got, err := os.ReadFile(f); err != nil || string(got) != "safe" {
+				t.Errorf("%s: %s = %q, %v", name, f, got, err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(dir, "new.sh")); err == nil {
+			t.Errorf("%s: wrote through it", name)
+		}
+	}
+}
+
+// The index of an app that brings its own .Cubby can't overwrite its files.
+func TestInstallingAnAppWithItsOwnCubbyFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks on Windows needs extra privileges")
+	}
+	src := tree(t, map[string]string{"run.sh": "safe"})
+	link(t, "../run.sh", filepath.Join(src, ".Cubby", "files.json"))
+	dst := filepath.Join(t.TempDir(), "copy")
+	snap, err := Copy(src, dst, DefaultExclude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteIndex(dst, snap); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, "run.sh")); err != nil || string(got) != "safe" {
+		t.Errorf("run.sh = %q, %v", got, err)
+	}
+}

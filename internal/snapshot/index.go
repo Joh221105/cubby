@@ -3,8 +3,10 @@ package snapshot
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 )
 
@@ -26,16 +28,52 @@ func EncodeIndex(s Snapshot) ([]byte, error) {
 	return json.MarshalIndent(s, "", "  ")
 }
 
-// WriteIndex records s as the files of the installed copy in dir.
+// WriteIndex records s as the files of the installed copy in dir. It never
+// writes through a link.
 func WriteIndex(dir string, s Snapshot) error {
 	data, err := EncodeIndex(s)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(indexPath(dir)), 0o755); err != nil {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(indexPath(dir), data, 0o644)
+	defer root.Close() //nolint:errcheck // nothing is written through it
+
+	folder, name := path.Split(IndexPath)
+	folder = path.Clean(folder)
+	if err := root.Mkdir(folder, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	info, err := root.Lstat(folder)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s must be a folder, but it's a file or a link", filepath.Join(dir, folder))
+	}
+	cubby, err := root.OpenRoot(folder)
+	if err != nil {
+		return err
+	}
+	defer cubby.Close() //nolint:errcheck // nothing is written through it
+	// Writing to a link would write to whatever it points to, so anything
+	// already there is replaced.
+	if err := cubby.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return writeNew(cubby, name, data)
+}
+
+func writeNew(root *os.Root, name string, data []byte) (err error) {
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	_, err = f.Write(data)
+	return err
 }
 
 // ReadIndex returns the files recorded for dir by WriteIndex, or an error
