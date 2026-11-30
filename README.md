@@ -4,7 +4,7 @@ A desktop launcher for macOS and Windows that turns scattered personal projects 
 
 It is written in Go, with a React and TypeScript UI in a [Wails v3](https://github.com/wailsapp/wails) window, and a CLI over the same core.
 
-**Where it stands:** importing, managed runtimes, process supervision, the library UI, GitHub installs, rollback, and `.cubby` sharing are built (milestones M0 to M5, and most of M6). Uninstall, self-update, and signed builds are not. [Limitations](#limitations) lists the rest. [`Cubby.md`](Cubby.md) is the spec and roadmap, and [`DECISIONS.md`](DECISIONS.md) records why things are built the way they are.
+**Where it stands:** importing, managed runtimes, process supervision, the library UI, GitHub installs, rollback, and `.cubby` sharing are built (milestones M0 to M5, and part of M6). Uninstall, self-update, and signed builds are not. [Limitations](#limitations) lists the rest. [`Cubby.md`](Cubby.md) is the spec and roadmap, and [`DECISIONS.md`](DECISIONS.md) records why things are built the way they are.
 
 ## Why it exists
 
@@ -44,7 +44,7 @@ The UI never runs commands or touches files; it only calls Go services. [`docs/a
 
 ## The hard parts
 
-**Stop has to mean stopped, on two very different operating systems.** A web app is usually a tree (`npm` starts `node`, which may start a bundler), and killing one PID orphans the rest. On macOS each app leads its own process group. On Windows it is created suspended, put in a kill-on-close Job Object, and only then resumed, so it can't start a child outside the job. After a hard quit, leftovers are matched by PID *and* OS start time, so a reused PID is never killed by mistake. A test launches an app of each runtime with real Node and Python and checks that no process survives Stop; CI runs it on both systems.
+**Stop has to mean stopped, on two very different operating systems.** A web app is usually a tree (`npm` starts `node`, which may start a bundler), and killing one PID orphans the rest. On macOS each app leads its own process group. On Windows it is created suspended, put in a kill-on-close Job Object, and only then resumed, so it can't start a child outside the job. If Cubby itself is killed, Windows closes the job and ends its apps; on macOS they live on, so the next start finds them by PID *and* OS start time, which keeps a reused PID from being killed by mistake. A test launches an app of each runtime with real Node and Python and checks that no process survives Stop; CI runs it on both systems.
 [`proc_unix.go`](internal/proc/proc_unix.go) · [`proc_windows.go`](internal/proc/proc_windows.go) · [`leftover_darwin.go`](internal/proc/leftover_darwin.go) · [`gate1_test.go`](internal/library/gate1_test.go)
 
 **Installing other people's code without running it first.** GitHub apps and `.cubby` files are downloaded or unpacked into staging, validated, and shown for review: the source, the runtime, the declared network use, the setup steps, and the launch command. Nothing from the app runs until the user accepts, and an update shows what changed. GitHub versions are pinned to a commit. Reusing another app's ID from a different source is called out, so an app can't be quietly replaced.
@@ -64,7 +64,7 @@ The UI never runs commands or touches files; it only calls Go services. [`docs/a
 
 ```text
 $ cubby validate ./textbook
-textbook/cubby.toml:4:1: error: `app.id` must be a reverse-DNS id, got "Textbook"
+textbook/cubby.toml:5:1: error: `app.id` must be a reverse-DNS id, got "Textbook"
     fix: use lowercase dot-separated names that stay the same forever, e.g. "dev.yourname.appname"
 
 Invalid: 1 error, 0 warnings
@@ -159,7 +159,7 @@ examples/    sample apps to import
 ```sh
 # Go: tests, lint, CLI
 go test ./cmd/... ./internal/... ./desktop
-CUBBY_NETWORK_TESTS=1 go test -run Real ./internal/...   # downloads real Node, uv, and Python
+CUBBY_NETWORK_TESTS=1 go test -run 'Real|NoOrphans' ./internal/...   # downloads real Node, uv, and Python
 golangci-lint run
 go run ./cmd/cubby validate path/to/app
 .github/scripts/fuzz-smoke.sh                            # every fuzz target, briefly
