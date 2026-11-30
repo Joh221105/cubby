@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -132,7 +133,7 @@ func TestCopyRefusesAnExistingDestination(t *testing.T) {
 }
 
 // tree creates a folder holding files (slash-separated paths to contents).
-func tree(t *testing.T, files map[string]string) string {
+func tree(t testing.TB, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
 	for name, content := range files {
@@ -247,5 +248,113 @@ func TestInsideRoot(t *testing.T) {
 		if got := InsideRoot(tt.rel, tt.target); got != tt.want {
 			t.Errorf("InsideRoot(%q, %q) = %v, want %v", tt.rel, tt.target, got, tt.want)
 		}
+	}
+}
+
+func TestCopyTakesExecutablesFromTheRecordOnWindows(t *testing.T) {
+	defer func(old bool) { hasExecBits = old }(hasExecBits)
+	hasExecBits = false
+
+	src := tree(t, map[string]string{"run": "#!/bin/sh", "edited": "new", "readme": "hi"})
+	plain, err := Copy(src, filepath.Join(t.TempDir(), "copy"), DefaultExclude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded := Snapshot{Files: slices.Clone(plain.Files)}
+	for i, f := range recorded.Files {
+		if f.Path != "readme" {
+			recorded.Files[i].Kind = KindExec
+		}
+	}
+	recorded.Hash = Digest(recorded.Files)
+	if err := WriteIndex(src, recorded); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := Copy(src, filepath.Join(t.TempDir(), "copy"), DefaultExclude)
+	if err != nil || got.Hash != recorded.Hash {
+		t.Errorf("Copy() = %+v, %v; want the recorded kinds", got, err)
+	}
+
+	// A file that isn't the one recorded isn't taken to be executable.
+	if err := os.WriteFile(filepath.Join(src, "edited"), []byte("newer"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Copy(src, filepath.Join(t.TempDir(), "copy"), DefaultExclude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range got.Files {
+		if want := f.Path == "run"; (f.Kind == KindExec) != want {
+			t.Errorf("%s is %s", f.Path, f.Kind)
+		}
+	}
+
+	// Where files have executable bits, only those count.
+	hasExecBits = true
+	if runtime.GOOS != "windows" {
+		if got, err := Copy(tree(t, map[string]string{"run": "x"}), filepath.Join(t.TempDir(), "copy"), nil); err != nil || got.Files[0].Kind != KindFile {
+			t.Errorf("Copy() = %+v, %v", got, err)
+		}
+		if err := os.WriteFile(filepath.Join(src, "edited"), []byte("new"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Copy(src, filepath.Join(t.TempDir(), "copy"), DefaultExclude); err != nil || got.Hash != plain.Hash {
+			t.Errorf("Copy() = %+v, %v; want the record ignored", got, err)
+		}
+	}
+}
+
+// Installed versions are named by their hash, so it can never change.
+func TestDigestIsStable(t *testing.T) {
+	got := Digest([]File{
+		{Path: "cubby.toml", Kind: KindFile, SHA256: strings.Repeat("a", 64)},
+		{Path: "run", Kind: KindExec, SHA256: strings.Repeat("b", 64)},
+		{Path: "sub/link", Kind: KindLink, Target: "../run"},
+	})
+	if want := "885987a6651a77e65da8649fb16a67c6428c70a155a31583eaa28c00f6fd6e6f"; got != want {
+		t.Errorf("Digest() = %s, want %s", got, want)
+	}
+}
+
+func BenchmarkDigest(b *testing.B) {
+	files := make([]File, 5000)
+	for i := range files {
+		files[i] = File{Path: fmt.Sprintf("src/dir%d/file%d.js", i%100, i), Kind: KindFile, SHA256: strings.Repeat("a", 64)}
+	}
+	for b.Loop() {
+		Digest(files)
+	}
+}
+
+func BenchmarkCopySmallFiles(b *testing.B) {
+	files := map[string]string{}
+	for i := range 1000 {
+		files[fmt.Sprintf("src/dir%d/file%d.js", i%50, i)] = strings.Repeat("x", 2048)
+	}
+	benchmarkCopy(b, files)
+}
+
+func BenchmarkCopyLargeFile(b *testing.B) {
+	benchmarkCopy(b, map[string]string{"game.bin": strings.Repeat("x", 64<<20)})
+}
+
+func benchmarkCopy(b *testing.B, files map[string]string) {
+	src := tree(b, files)
+	dst := filepath.Join(b.TempDir(), "copy")
+	var size int64
+	for _, content := range files {
+		size += int64(len(content))
+	}
+	b.SetBytes(size)
+	for b.Loop() {
+		if _, err := Copy(src, dst, DefaultExclude); err != nil {
+			b.Fatal(err)
+		}
+		b.StopTimer()
+		if err := os.RemoveAll(dst); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
 	}
 }

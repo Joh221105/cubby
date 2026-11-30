@@ -54,6 +54,11 @@ const (
 	KindLink FileKind = "link"
 )
 
+// hasExecBits is whether this OS's files say if they are executable. Windows'
+// don't, so there Copy takes it from the folder's record, for apps that came
+// from a .cubby file or GitHub, and hashes and exports match other OSes'.
+var hasExecBits = runtime.GOOS != "windows"
+
 // Digest is the hash of a list of files, in the order given. Copy lists
 // files in lexical order, so the same files always give the same digest.
 func Digest(files []File) string {
@@ -79,6 +84,10 @@ func Copy(src, dst string, exclude []string) (Snapshot, error) {
 	if err := os.Mkdir(dst, 0o755); err != nil {
 		return Snapshot{}, err
 	}
+	var execs map[string]string
+	if !hasExecBits {
+		execs = recordedExecs(src)
+	}
 	var files []File
 	err := filepath.WalkDir(src, func(p string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -97,12 +106,24 @@ func Copy(src, dst string, exclude []string) (Snapshot, error) {
 		}
 		f, err := copyEntry(p, filepath.Join(dst, filepath.FromSlash(rel)), rel, entry)
 		if err == nil && f != nil {
+			if f.Kind == KindFile && execs[f.Path] == f.SHA256 {
+				f.Kind = KindExec
+			}
 			files = append(files, *f)
 		}
 		return err
 	})
 	if err != nil {
 		return Snapshot{}, err
+	}
+	// Links come last: Windows needs to see what a link points to, to make
+	// the right kind.
+	for _, f := range files {
+		if f.Kind == KindLink {
+			if err := os.Symlink(filepath.FromSlash(f.Target), filepath.Join(dst, filepath.FromSlash(f.Path))); err != nil {
+				return Snapshot{}, LinkError(f.Path, err)
+			}
+		}
 	}
 	if files == nil {
 		files = []File{}
@@ -111,7 +132,7 @@ func Copy(src, dst string, exclude []string) (Snapshot, error) {
 }
 
 // copyEntry copies one walked entry and returns it as a File (nil for a
-// folder). WalkDir visits entries in lexical order, so the list doesn't depend
+// folder). It only describes links; Copy creates them. WalkDir visits entries in lexical order, so the list doesn't depend
 // on the file system.
 func copyEntry(src, dst, rel string, entry fs.DirEntry) (*File, error) {
 	info, err := entry.Info()
@@ -129,7 +150,7 @@ func copyEntry(src, dst, rel string, entry fs.DirEntry) (*File, error) {
 		if !InsideRoot(rel, target) {
 			return nil, fmt.Errorf("%s is a link to %s, which leads or could lead outside the app folder", rel, target)
 		}
-		return &File{Path: rel, Kind: KindLink, Target: filepath.ToSlash(target)}, LinkError(rel, os.Symlink(target, dst))
+		return &File{Path: rel, Kind: KindLink, Target: filepath.ToSlash(target)}, nil
 	case mode.IsRegular():
 		kind := KindFile
 		if mode&0o111 != 0 {

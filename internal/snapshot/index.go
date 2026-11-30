@@ -8,17 +8,27 @@ import (
 	"path/filepath"
 )
 
-// indexPath is where an installed version records the files it was copied
-// with. It lives in .cubby, which snapshots never copy, so the record
+// IndexPath is where an installed version records the files it was copied
+// with, slash-separated from its root. It lives in .cubby, which snapshots never copy, so the record
 // doesn't change the version's hash. Setup output written next to the files
 // later (a venv, node_modules, a build) isn't in it.
+//
+// Unpacked apps waiting for their review can have one too. On Windows, Copy
+// reads it to learn which files are executable.
+const IndexPath = ".cubby/files.json"
+
 func indexPath(dir string) string {
-	return filepath.Join(dir, ".cubby", "files.json")
+	return filepath.Join(dir, filepath.FromSlash(IndexPath))
+}
+
+// EncodeIndex returns the contents of s's file record.
+func EncodeIndex(s Snapshot) ([]byte, error) {
+	return json.MarshalIndent(s, "", "  ")
 }
 
 // WriteIndex records s as the files of the installed copy in dir.
 func WriteIndex(dir string, s Snapshot) error {
-	data, err := json.MarshalIndent(s, "", "  ")
+	data, err := EncodeIndex(s)
 	if err != nil {
 		return err
 	}
@@ -49,4 +59,20 @@ func ReadIndex(dir string) (Snapshot, error) {
 func HasIndex(dir string) bool {
 	_, err := os.Stat(indexPath(dir))
 	return !errors.Is(err, fs.ErrNotExist)
+}
+
+// recordedExecs returns the files dir's record says are executable, with
+// their hashes. It's empty if dir has no usable record.
+func recordedExecs(dir string) map[string]string {
+	s, err := ReadIndex(dir)
+	if err != nil {
+		return nil
+	}
+	execs := map[string]string{}
+	for _, f := range s.Files {
+		if f.Kind == KindExec {
+			execs[f.Path] = f.SHA256
+		}
+	}
+	return execs
 }

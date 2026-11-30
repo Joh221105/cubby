@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/Joh221105/cubby/internal/snapshot"
 )
 
 func TestCleanRefusesNamesLeavingTheFolder(t *testing.T) {
@@ -81,6 +83,29 @@ func TestExtractTarGz(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(top, "site", "index.html")); err != nil || string(got) != "hi" {
 		t.Errorf("site/index.html = %q, %v", got, err)
+	}
+}
+
+func TestExtractRecordsExecutablesOnWindows(t *testing.T) {
+	defer func(old bool) { hasExecBits = old }(hasExecBits)
+	hasExecBits = false
+
+	entries := []tarEntry{{name: "repo-abc123/cubby.toml", body: "schema = 1"},
+		{name: "repo-abc123/bin/run", body: "#!/bin/sh", mode: 0o755}}
+	dst := filepath.Join(t.TempDir(), "out")
+	if err := ExtractTarGz(bytes.NewReader(tarGz(t, entries)), dst); err != nil {
+		t.Fatal(err)
+	}
+	s, err := snapshot.ReadIndex(filepath.Join(dst, "repo-abc123"))
+	if err != nil || len(s.Files) != 1 || s.Files[0].Path != "bin/run" || s.Files[0].Kind != snapshot.KindExec {
+		t.Errorf("recorded %+v, %v; want bin/run", s, err)
+	}
+
+	for _, own := range []string{"repo-abc123/.cubby", "repo-abc123/.cubby/files.json"} {
+		withOwn := append(entries, tarEntry{name: own, body: "its own"})
+		if err := ExtractTarGz(bytes.NewReader(tarGz(t, withOwn)), filepath.Join(t.TempDir(), "out")); err != nil {
+			t.Errorf("an archive holding %s: %v", own, err)
+		}
 	}
 }
 

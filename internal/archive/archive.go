@@ -7,14 +7,21 @@ package archive
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
+
+	"github.com/Joh221105/cubby/internal/snapshot"
 )
 
 // Extract unpacks the .tar.gz or .zip file at path into dst, which must not
@@ -47,31 +54,74 @@ func extractTarGz(r io.Reader, dst string, limits Limits) error {
 		return err
 	}
 	return Unpack(dst, limits, func(f *Folder) error {
-		return unpackTar(tar.NewReader(gz), f)
+		execs, err := unpackTar(tar.NewReader(gz), f)
+		if err != nil || hasExecBits || len(execs) == 0 {
+			return err
+		}
+		return recordExecs(f, dst, execs)
 	})
 }
 
-func unpackTar(tr *tar.Reader, f *Folder) error {
+// hasExecBits is whether this OS's files say if they are executable.
+var hasExecBits = runtime.GOOS != "windows"
+
+// recordExecs leaves a snapshot record of the archive's executables in its
+// top folder, for an OS that can't mark the files themselves, so an app has
+// the same hash on every OS and exports with its executables.
+func recordExecs(f *Folder, dst string, execs []snapshot.File) error {
+	top, err := OnlyChild(dst)
+	if err != nil {
+		return err
+	}
+	prefix, err := filepath.Rel(dst, top)
+	if err != nil {
+		return err
+	}
+	for i := range execs {
+		execs[i].Path = strings.TrimPrefix(execs[i].Path, prefix+"/")
+	}
+	record, err := snapshot.EncodeIndex(snapshot.Snapshot{Hash: snapshot.Digest(execs), Files: execs})
+	if err != nil {
+		return err
+	}
+	err = f.File(path.Join(prefix, snapshot.IndexPath), bytes.NewReader(record), 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return nil // the archive has a .cubby folder of its own
+	}
+	return err
+}
+
+// unpackTar unpacks a tar stream into f and returns the executables in it.
+func unpackTar(tr *tar.Reader, f *Folder) ([]snapshot.File, error) {
+	var execs []snapshot.File
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			return execs, nil
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			err = f.Dir(hdr.Name)
 		case tar.TypeReg:
-			err = f.File(hdr.Name, tr, fs.FileMode(hdr.Mode).Perm())
+			perm := fs.FileMode(hdr.Mode).Perm()
+			if perm&0o111 == 0 {
+				err = f.File(hdr.Name, tr, perm)
+				break
+			}
+			sum := sha256.New()
+			err = f.File(hdr.Name, io.TeeReader(tr, sum), perm)
+			execs = append(execs, snapshot.File{Path: path.Clean(hdr.Name), Kind: snapshot.KindExec,
+				SHA256: hex.EncodeToString(sum.Sum(nil))})
 		case tar.TypeSymlink:
 			err = f.Link(hdr.Name, hdr.Linkname)
 		default:
 			err = f.skip(hdr.Size)
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 }

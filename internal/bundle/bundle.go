@@ -10,6 +10,7 @@ package bundle
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -136,7 +137,13 @@ func Read(path, dst string) (Header, error) {
 				return err
 			}
 		}
-		return nil
+		// Copying these files keeps their hash on Windows too, where the
+		// files alone don't say which are executable.
+		record, err := snapshot.EncodeIndex(snapshot.Snapshot{Hash: h.Hash, Files: h.Files})
+		if err != nil {
+			return err
+		}
+		return folder.File(snapshot.IndexPath, bytes.NewReader(record), 0o644)
 	})
 	if err != nil {
 		return Header{}, fmt.Errorf("unpacking this .cubby file: %w", err)
