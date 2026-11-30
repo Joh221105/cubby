@@ -76,7 +76,8 @@ type Version struct {
 // the app's incoming version, so a working app stays on the version that
 // works until FinishSetup; with no working version to protect (a first
 // install, or a current version whose setup failed), it becomes current
-// straight away.
+// straight away. If it's ready and current already, an incoming version, which
+// may be from elsewhere, stays.
 func (s *Store) RecordImport(ctx context.Context, name string, v Version) (Version, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -131,9 +132,12 @@ func (s *Store) RecordImport(ctx context.Context, name string, v Version) (Versi
 		return Version{}, false, err
 	}
 	working := current.Valid && current.Int64 != v.ID && SetupStatus(currentSetup.String) != SetupFailed
-	if v.SetupStatus != SetupReady && working {
+	switch {
+	case v.SetupStatus == SetupReady && current.Valid && current.Int64 == v.ID:
+		_, err = tx.ExecContext(ctx, `UPDATE apps SET name = ? WHERE id = ?`, name, v.AppID)
+	case v.SetupStatus != SetupReady && working:
 		_, err = tx.ExecContext(ctx, `UPDATE apps SET incoming_version_id = ? WHERE id = ?`, v.ID, v.AppID)
-	} else {
+	default:
 		_, err = tx.ExecContext(ctx, `
 			UPDATE apps SET current_version_id = ?, incoming_version_id = NULL, name = ? WHERE id = ?`, v.ID, name, v.AppID)
 	}

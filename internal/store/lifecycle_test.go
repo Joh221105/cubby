@@ -194,6 +194,27 @@ func TestUpdatesWaitForTheirSetup(t *testing.T) {
 	}
 }
 
+// Importing what an app is already on changes nothing about its update, which
+// may be from elsewhere.
+func TestImportingTheCurrentVersionKeepsTheIncomingOne(t *testing.T) {
+	s := openStore(t)
+	current := addVersion(t, s, "1.0.0", SetupReady)
+	update := addVersion(t, s, "1.1.0", SetupPending)
+	for _, status := range []SetupStatus{SetupInstalling, SetupFailed} {
+		if err := s.SetSetupStatus(context.Background(), update.ID, status); err != nil {
+			t.Fatal(err)
+		}
+		if _, created, err := s.RecordImport(context.Background(), "Serve 1.0.0", current); err != nil || created {
+			t.Fatalf("RecordImport() = %v, %v", created, err)
+		}
+		assertApp(t, s, "Serve 1.0.0", current.ID, update.ID)
+	}
+
+	// Importing any other version that's ready is choosing it.
+	other := addVersion(t, s, "1.2.0", SetupReady)
+	assertApp(t, s, "Serve 1.2.0", other.ID, 0)
+}
+
 func TestRemovingAVersionKeepsItsLaunches(t *testing.T) {
 	ctx := context.Background()
 	s := openStore(t)
