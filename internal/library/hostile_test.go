@@ -3,12 +3,14 @@ package library
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/Joh221105/cubby/internal/layout"
+	"github.com/Joh221105/cubby/internal/lock"
 	"github.com/Joh221105/cubby/internal/store"
 )
 
@@ -403,11 +405,12 @@ func TestCleanKeepsWhatWasRolledBackFrom(t *testing.T) {
 }
 
 // Where locks don't work, such as on some network disks, reading still does.
-func TestReadingWithoutALock(t *testing.T) {
+func TestReadingWithoutLocks(t *testing.T) {
 	ctx := context.Background()
 	l := layout.Layout{Root: t.TempDir()}
-	if err := os.Mkdir(l.Lock(), 0o755); err != nil { // can't be opened as a file
-		t.Fatal(err)
+	defer func(old func(context.Context, string, time.Duration) (*lock.Lock, error)) { acquireLock = old }(acquireLock)
+	acquireLock = func(_ context.Context, path string, _ time.Duration) (*lock.Lock, error) {
+		return nil, fmt.Errorf("locking %s: %w", path, errors.ErrUnsupported)
 	}
 	for range 2 { // creating the library, and then just reading it
 		ro, err := OpenWith(ctx, l, Options{ReadOnly: true})
@@ -421,7 +424,40 @@ func TestReadingWithoutALock(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if _, err := OpenWith(ctx, l, Options{}); err == nil || errors.Is(err, ErrInUse) {
+	if _, err := OpenWith(ctx, l, Options{}); !errors.Is(err, errors.ErrUnsupported) || errors.Is(err, ErrInUse) {
 		t.Errorf("OpenWith() for changes = %v, want the lock's own error", err)
+	}
+}
+
+// Any other trouble with the lock doesn't mean that no one holds it, so the
+// library isn't created or migrated.
+func TestReadingWhenTheLockFails(t *testing.T) {
+	ctx := context.Background()
+	l := layout.Layout{Root: t.TempDir()}
+	if err := os.Mkdir(l.Lock(), 0o755); err != nil { // can't be opened as a file
+		t.Fatal(err)
+	}
+	if _, err := OpenWith(ctx, l, Options{ReadOnly: true}); err == nil || errors.Is(err, ErrInUse) {
+		t.Errorf("OpenWith() = %v, want the lock's own error", err)
+	}
+	assertGone(t, l.Database())
+
+	// Once the library is there, reading it doesn't take the lock.
+	if err := os.Remove(l.Lock()); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := Open(ctx, l, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(lib.Close(), os.Remove(l.Lock()), os.Mkdir(l.Lock(), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := OpenWith(ctx, l, Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ro.Close(); err != nil {
+		t.Error(err)
 	}
 }

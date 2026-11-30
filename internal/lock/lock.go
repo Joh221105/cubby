@@ -24,7 +24,9 @@ type Lock struct {
 }
 
 // Acquire takes the lock on the file at path, creating the file and its
-// folder if needed, or returns ErrHeld at once. The file holds no data and is
+// folder if needed, or returns ErrHeld at once. On a disk that doesn't have
+// locks, as some network disks don't, the error is errors.ErrUnsupported. The
+// file holds no data and is
 // never deleted: if it were, two processes could each lock a different file
 // with the same name.
 func Acquire(path string) (*Lock, error) {

@@ -120,8 +120,11 @@ func OpenWith(ctx context.Context, l layout.Layout, opts Options) (*Library, err
 	return lib, nil
 }
 
+// acquireLock is replaced in tests of disks without locks.
+var acquireLock = lock.AcquireWithin
+
 func takeOwnership(ctx context.Context, l layout.Layout, wait time.Duration) (*lock.Lock, error) {
-	owner, err := lock.AcquireWithin(ctx, l.Lock(), wait)
+	owner, err := acquireLock(ctx, l.Lock(), wait)
 	if errors.Is(err, lock.ErrHeld) {
 		return nil, ErrInUse
 	}
@@ -130,15 +133,16 @@ func takeOwnership(ctx context.Context, l layout.Layout, wait time.Duration) (*l
 
 // openReadOnly opens the database for reading. One that's missing or from an
 // older Cubby is first created or migrated, which only the owner may do.
-// Where locks don't work (some network disks), no other process can be the
-// owner, and migrating is safe without one: each step is a transaction.
+// Where locks aren't supported (some network disks), no other process can be
+// the owner, and migrating is safe without one: each step is a transaction.
+// Any other trouble with the lock doesn't rule out an owner.
 func openReadOnly(ctx context.Context, l layout.Layout) (*store.Store, error) {
 	db, err := store.OpenReadOnly(ctx, l.Database())
 	if !errors.Is(err, store.ErrOldSchema) {
 		return db, err
 	}
 	owner, lockErr := takeOwnership(ctx, l, 0)
-	if errors.Is(lockErr, ErrInUse) {
+	if lockErr != nil && !errors.Is(lockErr, errors.ErrUnsupported) {
 		return nil, lockErr
 	}
 	migrated, err := store.Open(ctx, l.Database())

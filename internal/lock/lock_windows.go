@@ -2,6 +2,7 @@ package lock
 
 import (
 	"errors"
+	"fmt"
 	"os"
 
 	"golang.org/x/sys/windows"
@@ -15,6 +16,9 @@ func tryLock(f *os.File) error {
 		0, lockedBytes, 0, new(windows.Overlapped))
 	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_IO_PENDING) {
 		return ErrHeld
+	}
+	if errors.Is(err, windows.ERROR_INVALID_FUNCTION) { // what disks without locks answer
+		return fmt.Errorf("%w (%w)", errors.ErrUnsupported, err)
 	}
 	return err
 }
