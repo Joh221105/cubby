@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 
 	"github.com/Joh221105/cubby/internal/store"
 )
 
-// ErrBusy means an app is running or setting up, so its version can't change.
-var ErrBusy = errors.New("stop the app before switching versions")
+// ErrBusy means an app is running or setting up, so its versions can't change.
+var ErrBusy = errors.New("the app is running or being set up; stop it, or wait for its setup, first")
 
 // VersionInfo is one installed version of an app, for its version history.
 type VersionInfo struct {
@@ -51,34 +52,49 @@ func (lib *Library) Versions(ctx context.Context, appID string) ([]VersionInfo, 
 // UseVersion makes an installed version current, such as rolling back to
 // the one before a broken update. Each version keeps its own setup (its venv
 // or node_modules), so nothing is reinstalled, and all versions share the
-// app's data folder. The app must not be running.
+// app's data folder. A version whose setup failed is set up again first, and
+// becomes current only if that succeeds. The app must not be running or
+// setting up.
 func (lib *Library) UseVersion(ctx context.Context, appID string, versionID int64) error {
+	if err := lib.writable(); err != nil {
+		return err
+	}
+	lib.changing.Lock()
+	defer lib.changing.Unlock()
 	a, err := lib.store.App(ctx, appID)
 	if err != nil {
 		return err
-	}
-	if a.Current.ID == versionID {
-		return nil
-	}
-	if lib.busy(a) {
-		return fmt.Errorf("%w (%s)", ErrBusy, a.Name)
 	}
 	versions, err := lib.store.Versions(ctx, appID)
 	if err != nil {
 		return err
 	}
-	var target *store.Version
-	for i := range versions {
-		if versions[i].ID == versionID {
-			target = &versions[i]
-		}
+	incoming, err := lib.store.IncomingVersions(ctx)
+	if err != nil {
+		return err
 	}
-	if target == nil {
+	if _, updating := incoming[appID]; a.Current.ID == versionID && !updating {
+		return nil
+	}
+	if lib.busy(appID, versions) {
+		return fmt.Errorf("%w (%s)", ErrBusy, a.Name)
+	}
+	i := slices.IndexFunc(versions, func(v store.Version) bool { return v.ID == versionID })
+	if i < 0 {
 		return fmt.Errorf("version %d of %s: %w", versionID, a.Name, store.ErrNotFound)
 	}
-	m := lib.installedManifest(*target)
+	target := versions[i]
+	m := lib.installedManifest(target)
 	if m == nil {
 		return fmt.Errorf("version %s of %s is missing or damaged on disk", target.Version, a.Name)
+	}
+	if target.SetupStatus != store.SetupReady && target.ID != a.Current.ID {
+		if err := lib.store.SetIncoming(ctx, appID, target.ID); err != nil {
+			return err
+		}
+		lib.startSetup(target)
+		lib.notify()
+		return nil
 	}
 	if err := lib.store.SetCurrent(ctx, appID, versionID, m.App.Name); err != nil {
 		return err
@@ -93,6 +109,9 @@ func (lib *Library) UseVersion(ctx context.Context, appID string, versionID int6
 
 // UpdateFromSource imports an app again from the folder it came from.
 func (lib *Library) UpdateFromSource(ctx context.Context, appID string) (ImportResult, error) {
+	if err := lib.writable(); err != nil {
+		return ImportResult{}, err
+	}
 	a, err := lib.store.App(ctx, appID)
 	if err != nil {
 		return ImportResult{}, err
@@ -107,10 +126,15 @@ func (lib *Library) UpdateFromSource(ctx context.Context, appID string) (ImportR
 	return lib.Import(ctx, a.Current.SourcePath)
 }
 
-// busy reports whether an app is running or setting up its current version.
-func (lib *Library) busy(a store.App) bool {
+// busy reports whether an app is running or setting up any of its versions.
+func (lib *Library) busy(appID string, versions []store.Version) bool {
 	lib.mu.Lock()
 	defer lib.mu.Unlock()
-	_, running := lib.running[a.ID]
-	return running || lib.settingUp[a.Current.ID]
+	return lib.busyLocked(appID, versions)
+}
+
+// busyLocked is busy for callers holding mu.
+func (lib *Library) busyLocked(appID string, versions []store.Version) bool {
+	_, running := lib.running[appID]
+	return running || slices.ContainsFunc(versions, func(v store.Version) bool { return lib.settingUp[v.ID] })
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Joh221105/cubby/internal/manifest"
@@ -31,8 +32,9 @@ type ImportResult struct {
 }
 
 // Import copies the app in the folder at path (or the folder holding the
-// manifest at path) into the library as a new, immutable version, and makes
-// it the app's current version. The previous version is kept.
+// manifest at path) into the library as a new, immutable version. It becomes
+// the app's current version, once its setup succeeds if it has one. The
+// previous version is kept.
 func (lib *Library) Import(ctx context.Context, path string) (ImportResult, error) {
 	m, diags, err := manifest.Load(path)
 	if err != nil {
@@ -60,7 +62,15 @@ func (lib *Library) Import(ctx context.Context, path string) (ImportResult, erro
 // as a new version recording origin (a version with only its source fields
 // set), and starts its setup.
 func (lib *Library) importFrom(ctx context.Context, src string, m *manifest.Manifest, origin store.Version, result ImportResult) (ImportResult, error) {
-	v, err := lib.install(src, m, origin)
+	if err := lib.writable(); err != nil {
+		return result, err
+	}
+	lib.changing.Lock()
+	defer lib.changing.Unlock()
+	if err := lib.clearUninstalled(ctx, m.App.ID); err != nil {
+		return result, err
+	}
+	v, err := lib.install(ctx, src, m, origin)
 	if err != nil {
 		return result, fmt.Errorf("copying %s into the library: %w", m.App.Name, err)
 	}
@@ -75,16 +85,15 @@ func (lib *Library) importFrom(ctx context.Context, src string, m *manifest.Mani
 			return result, err
 		}
 	}
-	if created && v.SetupStatus == store.SetupPending {
-		lib.startSetup(v)
-	}
+	// Importing a version again whose setup failed tries its setup again.
+	started := v.SetupStatus != store.SetupReady && lib.startSetup(v)
 
 	app, err := lib.App(ctx, m.App.ID)
 	if err != nil {
 		return result, err
 	}
 	result.App = &app
-	result.Unchanged = !created
+	result.Unchanged = !created && !started
 	lib.notify()
 	return result, nil
 }
@@ -92,13 +101,13 @@ func (lib *Library) importFrom(ctx context.Context, src string, m *manifest.Mani
 // install copies src into a staging folder, then moves it into place under
 // its version folder name. Staging keeps a half-finished copy from ever
 // looking installed. If that exact version is already installed, the copy is
-// discarded.
-func (lib *Library) install(src string, m *manifest.Manifest, origin store.Version) (store.Version, error) {
+// discarded. The caller holds changing.
+func (lib *Library) install(ctx context.Context, src string, m *manifest.Manifest, origin store.Version) (store.Version, error) {
 	appDir := lib.layout.App(m.App.ID)
 	if err := os.MkdirAll(appDir, 0o755); err != nil {
 		return store.Version{}, err
 	}
-	staging, err := os.MkdirTemp(appDir, ".import-")
+	staging, err := os.MkdirTemp(appDir, stagingPrefix)
 	if err != nil {
 		return store.Version{}, err
 	}
@@ -124,18 +133,96 @@ func (lib *Library) install(src string, m *manifest.Manifest, origin store.Versi
 	if needsSetup(m) {
 		v.SetupStatus = store.SetupPending
 	}
-	switch _, err := os.Stat(lib.versionDir(v)); {
-	case errors.Is(err, fs.ErrNotExist):
-		err = os.Rename(files, lib.versionDir(v))
-		return v, err
-	case err != nil:
+	return lib.place(ctx, files, snap, v)
+}
+
+// stagingPrefix starts the name of the hidden folders imports are copied into.
+const stagingPrefix = ".import-"
+
+// place moves a staged copy of v into its version folder, unless it's
+// already installed there, and returns v with its folder set. A folder is
+// only trusted to hold v if the library says so: the part of the hash in its
+// name isn't enough to tell two versions apart, and a folder no version
+// claims may be what's left of one that was being removed.
+func (lib *Library) place(ctx context.Context, files string, snap snapshot.Snapshot, v store.Version) (store.Version, error) {
+	versions, err := lib.store.Versions(ctx, v.AppID)
+	if err != nil {
 		return store.Version{}, err
-	case !snapshot.HasIndex(lib.versionDir(v)):
-		// Installed before Cubby kept a record; this copy has the same files.
-		return v, snapshot.WriteIndex(lib.versionDir(v), snap)
-	default:
-		return v, nil // already installed
 	}
+	same := slices.IndexFunc(versions, func(o store.Version) bool {
+		return o.Version == v.Version && o.ContentHash == v.ContentHash
+	})
+	var others []store.Version // every version but v itself
+	for i, o := range versions {
+		if i != same {
+			others = append(others, o)
+		}
+	}
+	if same >= 0 {
+		if ok, err := lib.holds(versions[same], others, snap); err != nil || ok {
+			v.Folder = versions[same].Folder
+			return v, err
+		}
+	}
+
+	v.Folder = lib.freeFolder(v, others)
+	dir := lib.versionDir(v)
+	if same >= 0 && lib.busy(v.AppID, versions) {
+		return store.Version{}, ErrBusy // it may be using the folder
+	}
+	lib.manifests.Delete(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		return store.Version{}, err
+	}
+	if err := os.Rename(files, dir); err != nil {
+		return store.Version{}, err
+	}
+	if same >= 0 {
+		return v, lib.store.Reinstalled(ctx, versions[same].ID, v.Folder, v.SetupStatus)
+	}
+	return v, nil
+}
+
+// holds reports whether an installed version's folder really holds its
+// files, given the app's other versions. Before Cubby checked, a version
+// whose name collided with another's was recorded against that one's folder.
+func (lib *Library) holds(v store.Version, others []store.Version, snap snapshot.Snapshot) (bool, error) {
+	dir := lib.versionDir(v)
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		return false, nil // deleted behind Cubby's back
+	} else if err != nil {
+		return false, err
+	}
+	shared := slices.ContainsFunc(others, func(o store.Version) bool { return sameFolder(lib.versionDir(o), dir) })
+	switch index, err := snapshot.ReadIndex(dir); {
+	case err == nil:
+		return index.Hash == v.ContentHash, nil
+	case shared:
+		return false, nil // no telling whose files these are
+	case errors.Is(err, fs.ErrNotExist):
+		// Installed before Cubby kept a record; the copy has the same files.
+		return true, snapshot.WriteIndex(dir, snap)
+	}
+	return true, nil // the record is damaged, which says nothing about the files
+}
+
+// freeFolder picks a folder name for v that none of the app's other versions
+// uses: the usual short one, or one with more of the hash.
+func (lib *Library) freeFolder(v store.Version, others []store.Version) string {
+	for _, length := range []int{shortHash, 16} {
+		name := folderName(v, length)
+		dir := lib.layout.Version(v.AppID, name)
+		if !slices.ContainsFunc(others, func(o store.Version) bool { return sameFolder(lib.versionDir(o), dir) }) {
+			return name
+		}
+	}
+	return folderName(v, len(v.ContentHash)) // the whole hash, which no other version has
+}
+
+// sameFolder reports whether two paths are the same folder on a disk that
+// ignores case, as macOS and Windows disks usually do.
+func sameFolder(a, b string) bool {
+	return strings.EqualFold(a, b)
 }
 
 // supported reports apps Cubby can't run yet: CLI apps need a terminal

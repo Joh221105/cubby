@@ -60,12 +60,15 @@ func newVersionsCmd() *cobra.Command {
 				}
 				w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
 				for _, v := range versions {
-					current := ""
-					if v.Current {
-						current = "current"
+					state := ""
+					switch {
+					case v.Current:
+						state = "current"
+					case v.SetupStatus == "failed":
+						state = "setup failed"
 					}
 					imported := time.UnixMilli(v.ImportedAt).Format("2006-01-02 15:04")
-					if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", v.Version, imported, v.Source.Label, current); err != nil {
+					if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", v.Version, imported, v.Source.Label, state); err != nil {
 						return err
 					}
 				}
@@ -81,7 +84,8 @@ func newRollbackCmd() *cobra.Command {
 		Short: "Go back to the version installed before the current one",
 		Long: `Rollback makes an earlier installed version current again: the one before the
 current version, or the given version number. Nothing is reinstalled, and the
-app's data is kept. The app must not be running.`,
+app's data is kept. The app must not be running. A version whose setup failed is
+set up again first.`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withLibrary(cmd, func(lib *library.Library) error {
@@ -92,6 +96,13 @@ app's data is kept. The app must not be running.`,
 				}
 				if err := lib.UseVersion(ctx, args[0], target.ID); err != nil {
 					return err
+				}
+				app, err := lib.App(ctx, args[0])
+				if err != nil {
+					return err
+				}
+				if app.Incoming != nil {
+					return waitForSetup(cmd, lib, app.ID)
 				}
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s is back on version %s\n", args[0], target.Version)
 				return err
@@ -133,7 +144,8 @@ func newUpdateCmd() *cobra.Command {
 		Short: "Update an app from its folder or from GitHub",
 		Long: `Update imports an app again from the folder it came from, or, for apps from
 GitHub, shows what the newest commit will run and asks before installing it.
-The previous version is kept, so cubby rollback can undo it.`,
+The previous version is kept, so cubby rollback can undo it; if the update needs
+setup and that fails, the app stays on the version it had.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withLibrary(cmd, func(lib *library.Library) error {

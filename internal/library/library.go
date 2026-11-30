@@ -175,7 +175,7 @@ func (lib *Library) recover(ctx context.Context) error {
 	if err := lib.reconcile(ctx); err != nil {
 		return err
 	}
-	return nil
+	return lib.resumeUninstalls(ctx)
 }
 
 // writable returns ErrReadOnly if the library was opened for reading only.
@@ -258,9 +258,22 @@ type App struct {
 	Update     *Update `json:"update,omitempty"`
 	AccessLost bool    `json:"accessLost"`
 
-	// Previous is the version installed before the current one, which a
-	// rollback returns to; nil if there isn't one.
+	// Previous is the working version installed before the current one, which
+	// a rollback returns to; nil if there isn't one.
 	Previous *VersionRef `json:"previous,omitempty"`
+	// Incoming is the update being set up, or whose setup failed; nil if
+	// there isn't one. Until it's ready, everything else here describes the
+	// current version, which stays playable.
+	Incoming *Incoming `json:"incoming,omitempty"`
+}
+
+// Incoming is a version being set up to replace an app's current one.
+type Incoming struct {
+	ID      int64  `json:"id"`
+	Version string `json:"version"`
+	// Status is StatusInstalling or StatusSetupFailed; RetrySetup retries a
+	// failed one.
+	Status Status `json:"status"`
 }
 
 // VersionRef names one installed version.
@@ -337,6 +350,7 @@ type launchHistory struct {
 	memberships map[string][]int64
 	collections map[int64]string
 	previous    map[string]store.Version
+	incoming    map[string]store.Version
 }
 
 func (lib *Library) history(ctx context.Context) (launchHistory, error) {
@@ -352,6 +366,9 @@ func (lib *Library) history(ctx context.Context) (launchHistory, error) {
 		return h, err
 	}
 	if h.previous, err = lib.store.PreviousVersions(ctx); err != nil {
+		return h, err
+	}
+	if h.incoming, err = lib.store.IncomingVersions(ctx); err != nil {
 		return h, err
 	}
 	collections, err := lib.store.Collections(ctx)
@@ -382,6 +399,13 @@ func (lib *Library) summarize(a store.App, h launchHistory) App {
 	if p, ok := h.previous[a.ID]; ok {
 		app.Previous = &VersionRef{ID: p.ID, Version: p.Version}
 	}
+	incoming, updating := h.incoming[a.ID]
+	if updating {
+		app.Incoming = &Incoming{ID: incoming.ID, Version: incoming.Version, Status: StatusInstalling}
+		if incoming.SetupStatus == store.SetupFailed {
+			app.Incoming.Status = StatusSetupFailed
+		}
+	}
 	state := lib.updateFor(a.ID)
 	app.Update, app.AccessLost = state.update, state.accessLost
 	if launched {
@@ -403,7 +427,7 @@ func (lib *Library) summarize(a store.App, h launchHistory) App {
 		app.Screenshots = append(app.Screenshots, m.App.Screenshots...)
 		app.Readme = m.App.Readme
 		app.Repo = m.App.Repo
-		if needsSetup(m) {
+		if needsSetup(m) || updating {
 			app.SetupLogPath = lib.latestLog(a.ID, "setup")
 		}
 	}
@@ -460,10 +484,23 @@ func (lib *Library) status(a store.App, last store.Session) Status {
 	}
 }
 
-// versionDir is the folder an installed version lives in, named after its
-// version number and the start of its content hash, e.g. "0.4.0+a1b2c3d".
+// versionDir is the folder an installed version lives in.
 func (lib *Library) versionDir(v store.Version) string {
-	return lib.layout.Version(v.AppID, v.Version+"+"+v.ContentHash[:7])
+	folder := v.Folder
+	if folder == "" { // recorded before Cubby stored it
+		folder = folderName(v, shortHash)
+	}
+	return lib.layout.Version(v.AppID, folder)
+}
+
+// shortHash is how much of the content hash is in a version folder's name,
+// unless another version already has that name.
+const shortHash = 7
+
+// folderName is a version folder's name: its version number and the start of
+// its content hash, e.g. "0.4.0+a1b2c3d".
+func folderName(v store.Version, hashLength int) string {
+	return v.Version + "+" + v.ContentHash[:min(hashLength, len(v.ContentHash))]
 }
 
 func (lib *Library) notify() {

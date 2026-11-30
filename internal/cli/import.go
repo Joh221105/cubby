@@ -17,8 +17,8 @@ func newImportCmd() *cobra.Command {
 		Use:   "import <path | file.cubby | github:owner/repo[@ref]>",
 		Short: "Add an app to your library",
 		Long: `Import copies the app at path (its folder, or the cubby.toml inside it) into
-your library as a new version. Importing code that hasn't changed does nothing,
-and the previous version is kept.
+your library as a new version. Importing code that hasn't changed does nothing
+(unless its setup failed, which is tried again), and the previous version is kept.
 
 It also installs apps from GitHub, given github:owner/repo, a github.com URL,
 or a cubby:// install link. Cubby picks the latest release, or the default
@@ -71,20 +71,18 @@ func waitForSetup(cmd *cobra.Command, lib *library.Library, id string) error {
 		return err
 	}
 	lib.WaitForSetups()
-	apps, err := lib.Apps(cmd.Context())
+	app, err := lib.App(cmd.Context(), id)
 	if err != nil {
 		return err
 	}
-	for _, app := range apps {
-		if app.ID != id {
-			continue
-		}
-		if app.Status == library.StatusSetupFailed {
-			_, err := fmt.Fprintf(out, "Setup failed; see the newest log in %s\n", logs)
-			return errors.Join(err, errReported)
-		}
-		_, err := fmt.Fprintln(out, "Ready")
-		return err
+	switch {
+	case app.Incoming != nil:
+		_, err = fmt.Fprintf(out, "Setup failed, so %s stays on version %s; see the newest log in %s\n", app.Name, app.Version, logs)
+		return errors.Join(err, errReported)
+	case app.Status == library.StatusSetupFailed:
+		_, err = fmt.Fprintf(out, "Setup failed; see the newest log in %s\n", logs)
+		return errors.Join(err, errReported)
 	}
-	return nil
+	_, err = fmt.Fprintf(out, "Ready: %s is on version %s\n", app.Name, app.Version)
+	return err
 }

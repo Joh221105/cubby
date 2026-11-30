@@ -89,10 +89,14 @@ func reportInstalled(cmd *cobra.Command, lib *library.Library, result library.Im
 		_, err := fmt.Fprintf(out, "%s %s is already in your library, unchanged\n", app.Name, app.Version)
 		return err
 	}
-	if _, err := fmt.Fprintf(out, "%s %s %s (%s)\n", verb, app.Name, app.Version, app.ID); err != nil {
+	version := app.Version
+	if app.Incoming != nil {
+		version, verb = app.Incoming.Version, "Copied"
+	}
+	if _, err := fmt.Fprintf(out, "%s %s %s (%s)\n", verb, app.Name, version, app.ID); err != nil {
 		return err
 	}
-	if app.Status != library.StatusInstalling {
+	if app.Status != library.StatusInstalling && app.Incoming == nil {
 		return nil
 	}
 	return waitForSetup(cmd, lib, app.ID)
