@@ -69,10 +69,12 @@ func validRefName(ref string) bool {
 		!strings.Contains(ref, "..") && ref != "."
 }
 
-// misleading reports spaces and control characters, including the ones that
-// reorder text, which could make a review show a different name.
+// misleading reports spaces, control characters, and invisible ones, which
+// could make a review show a different name. Joiners are part of how some
+// languages are written.
 func misleading(r rune) bool {
-	return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
+	const zwnj, zwj = '\u200c', '\u200d'
+	return unicode.IsSpace(r) || unicode.IsControl(r) || (unicode.Is(unicode.Cf, r) && r != zwnj && r != zwj)
 }
 
 // FullName is "owner/repo".

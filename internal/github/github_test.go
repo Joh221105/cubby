@@ -33,11 +33,15 @@ func TestParseRef(t *testing.T) {
 	if got, err := github.ParseRef("  john/serve\n"); err != nil || got.FullName() != "john/serve" {
 		t.Errorf("ParseRef with spaces = %+v, %v", got, err)
 	}
+	if got, err := github.ParseRef("john/serve@क्\u200dष"); err != nil || got.Ref != "क्\u200dष" {
+		t.Errorf("ParseRef with a joiner = %+v, %v", got, err)
+	}
 	// Joiners are part of how some languages are written.
 	if got, err := github.ParseRef("john/serve@می\u200cخواهم"); err != nil || got.Ref != "می\u200cخواهم" {
 		t.Errorf("ParseRef with a joiner = %+v, %v", got, err)
 	}
 	for _, bad := range []string{"john/serve@a\u0085b", "john/serve@a\u00a0b", "john/serve@a\u2028b", "john/serve@a\x7fb", "john/serve@v1\u202e2v",
+		"john/serve@v\u200b1", "john/serve@v\ufeff1", "john/serve@v\u00ad1",
 		"", "serve", "john/serve/extra", "john/..", "-john/serve", "john/serve@bad ref",
 		"john/serve@..", "john/serve@a/../../b", "john/serve@v1\x00", "john/serve.git.git", "https://gitlab.com/john/serve"} {
 		if _, err := github.ParseRef(bad); err == nil {
