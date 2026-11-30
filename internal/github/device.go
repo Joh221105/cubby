@@ -58,6 +58,8 @@ func NewDeviceFlow(clientID string) *DeviceFlow {
 	return &DeviceFlow{ClientID: clientID, Web: strings.TrimSuffix(web, "/"), HTTP: httpclient.New()}
 }
 
+var errNoClientID = errors.New("GitHub sign-in isn't set up in this build of Cubby")
+
 // maxOAuthAnswer bounds how much of a sign-in answer is read.
 const maxOAuthAnswer = 1 << 20
 
@@ -77,6 +79,9 @@ type Token struct {
 	Refresh       string    `json:"refresh,omitempty"`
 	Expiry        time.Time `json:"expiry"`
 	RefreshExpiry time.Time `json:"refreshExpiry"`
+	// Rejected means GitHub turned the refresh token down, so the sign-in is
+	// over unless another process saves the token it got for it.
+	Rejected bool `json:"rejected,omitempty"`
 }
 
 // Start asks GitHub for a code for the user to enter.
@@ -140,20 +145,26 @@ func (f *DeviceFlow) Wait(ctx context.Context, code DeviceCode) (Token, error) {
 
 // Refresh exchanges a refresh token for a new token. GitHub retires the old
 // refresh token, so the caller must keep the new one. It returns
-// ErrRefreshRejected if GitHub turned the refresh token down, and other
-// errors when trying again later could work.
+// ErrRefreshRejected if GitHub turned the refresh token down,
+// ErrSignInUnusable if it won't refresh any for this build of Cubby, and
+// other errors when trying again later could work.
 func (f *DeviceFlow) Refresh(ctx context.Context, refresh string) (Token, error) {
 	resp, err := f.requestToken(ctx, url.Values{
 		"client_id":     {f.ClientID},
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {refresh},
 	})
+	if errors.Is(err, errNoClientID) {
+		return Token{}, fmt.Errorf("%w (%w)", ErrSignInUnusable, err)
+	}
 	if err != nil {
 		return Token{}, err
 	}
 	switch resp.Code {
 	case "":
 		return resp.token(time.Now())
+	case "incorrect_client_credentials", "invalid_client", "unauthorized_client", "unsupported_grant_type":
+		return Token{}, fmt.Errorf("%w (%w)", ErrSignInUnusable, resp.err())
 	case "bad_refresh_token", "invalid_grant":
 		return Token{}, fmt.Errorf("%w (%w)", ErrRefreshRejected, resp.err())
 	default:
@@ -162,7 +173,7 @@ func (f *DeviceFlow) Refresh(ctx context.Context, refresh string) (Token, error)
 }
 
 // oauthError is the error part of GitHub's OAuth answers. GitHub sends it
-// with status 200; the OAuth standard says 400.
+// with status 200; the OAuth standard says 400 or 401.
 type oauthError struct {
 	Code        string `json:"error"`
 	Description string `json:"error_description"`
@@ -210,7 +221,7 @@ func (f *DeviceFlow) requestToken(ctx context.Context, form url.Values) (tokenRe
 
 func (f *DeviceFlow) post(ctx context.Context, path string, form url.Values, v any) error {
 	if f.ClientID == "" {
-		return errors.New("GitHub sign-in isn't set up in this build of Cubby")
+		return errNoClientID
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.Web+path, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -230,7 +241,8 @@ func (f *DeviceFlow) post(ctx context.Context, path string, form url.Values, v a
 	}
 	if resp.StatusCode != http.StatusOK {
 		var failed oauthError
-		if resp.StatusCode != http.StatusBadRequest || json.Unmarshal(body, &failed) != nil || failed.Code == "" {
+		standard := resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized
+		if !standard || json.Unmarshal(body, &failed) != nil || failed.Code == "" {
 			return fmt.Errorf("GitHub sign-in answered %s", resp.Status)
 		}
 	}

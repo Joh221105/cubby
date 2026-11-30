@@ -86,13 +86,20 @@ type Resolved struct {
 // Resolve finds the commit a reference points to. An empty ref means the
 // latest release, or the default branch if the repository has no releases.
 func (c *Client) Resolve(ctx context.Context, r Ref) (Resolved, error) {
-	var repo Repository
-	if err := c.getJSON(ctx, "/repos/"+r.FullName(), &repo); err != nil {
+	who, err := c.identify(ctx)
+	if err != nil {
 		return Resolved{}, err
+	}
+	var repo Repository
+	if err := c.getJSON(ctx, who, "/repos/"+r.FullName(), &repo); err != nil {
+		return Resolved{}, err
+	}
+	if !repo.Private {
+		who.lapsed = nil // "not found" in it now means that
 	}
 	ref := r.Ref
 	if ref == "" {
-		tag, err := c.latestReleaseTag(ctx, r)
+		tag, err := c.latestReleaseTag(ctx, who, r)
 		switch {
 		case err == nil:
 			ref = tag
@@ -102,24 +109,24 @@ func (c *Client) Resolve(ctx context.Context, r Ref) (Resolved, error) {
 			return Resolved{}, err
 		}
 	}
-	sha, err := c.commitSHA(ctx, r, ref)
+	sha, err := c.commitSHA(ctx, who, r, ref)
 	if err != nil {
 		return Resolved{}, err
 	}
 	return Resolved{Repository: repo, Ref: ref, SHA: sha}, nil
 }
 
-func (c *Client) latestReleaseTag(ctx context.Context, r Ref) (string, error) {
+func (c *Client) latestReleaseTag(ctx context.Context, who *identity, r Ref) (string, error) {
 	var release struct {
 		TagName string `json:"tag_name"`
 	}
-	err := c.getJSON(ctx, "/repos/"+r.FullName()+"/releases/latest", &release)
+	err := c.getJSON(ctx, who, "/repos/"+r.FullName()+"/releases/latest", &release)
 	return release.TagName, err
 }
 
 // commitSHA resolves a tag, branch, or SHA to a full commit SHA.
-func (c *Client) commitSHA(ctx context.Context, r Ref, ref string) (string, error) {
-	resp, err := c.get(ctx, "/repos/"+r.FullName()+"/commits/"+url.PathEscape(ref), "application/vnd.github.sha")
+func (c *Client) commitSHA(ctx context.Context, who *identity, r Ref, ref string) (string, error) {
+	resp, err := c.get(ctx, who, "/repos/"+r.FullName()+"/commits/"+url.PathEscape(ref), "application/vnd.github.sha")
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return "", fmt.Errorf("%s has no tag, branch, or commit named %q: %w", r.FullName(), ref, ErrNotFound)
@@ -134,7 +141,11 @@ func (c *Client) commitSHA(ctx context.Context, r Ref, ref string) (string, erro
 // Download fetches a commit's source and unpacks it into dst, which must not
 // exist. It returns the folder holding the repository's files.
 func (c *Client) Download(ctx context.Context, r Ref, sha, dst string) (string, error) {
-	resp, err := c.get(ctx, "/repos/"+r.FullName()+"/tarball/"+sha, "")
+	who, err := c.identify(ctx)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.get(ctx, who, "/repos/"+r.FullName()+"/tarball/"+sha, "")
 	if err != nil {
 		return "", err
 	}
@@ -148,15 +159,19 @@ func (c *Client) Download(ctx context.Context, r Ref, sha, dst string) (string, 
 
 // User returns the signed-in user's login.
 func (c *Client) User(ctx context.Context) (string, error) {
+	who, err := c.identify(ctx)
+	if err != nil {
+		return "", err
+	}
 	var user struct {
 		Login string `json:"login"`
 	}
-	err := c.getJSON(ctx, "/user", &user)
+	err = c.getJSON(ctx, who, "/user", &user)
 	return user.Login, err
 }
 
-func (c *Client) getJSON(ctx context.Context, path string, v any) error {
-	resp, err := c.get(ctx, path, "application/vnd.github+json")
+func (c *Client) getJSON(ctx context.Context, who *identity, path string, v any) error {
+	resp, err := c.get(ctx, who, path, "application/vnd.github+json")
 	if err != nil {
 		return err
 	}
@@ -164,20 +179,41 @@ func (c *Client) getJSON(ctx context.Context, path string, v any) error {
 	return json.NewDecoder(httpclient.Limit(resp.Body, maxAnswer)).Decode(v)
 }
 
-// get sends a signed-in request when there's a token, and an anonymous one
-// otherwise. Errors GitHub returns become the package's error values.
-func (c *Client) get(ctx context.Context, path, accept string) (*http.Response, error) {
-	token, err := c.token(ctx)
-	if err != nil {
+// identity is who one operation's requests are from.
+type identity struct {
+	token string // "" when no one is signed in
+	// lapsed is why someone's sign-in can't be used, so token is "". Public
+	// repositories can still be read.
+	lapsed error
+}
+
+func (c *Client) identify(ctx context.Context) (*identity, error) {
+	if c.Auth == nil {
+		return &identity{}, nil
+	}
+	token, err := c.Auth.Token(ctx)
+	switch {
+	case errors.Is(err, ErrNotSignedIn):
+		return &identity{}, nil
+	case errors.Is(err, ErrCantRenew) || errors.Is(err, ErrSignInUnusable):
+		return &identity{lapsed: err}, nil
+	case err != nil:
 		return nil, err
 	}
-	resp, err := c.send(ctx, path, accept, token)
-	if err == nil && resp.StatusCode == http.StatusUnauthorized && token != "" {
+	return &identity{token: token}, nil
+}
+
+// get sends a signed-in request when there's a token, and an anonymous one
+// otherwise. Errors GitHub returns become the package's error values.
+func (c *Client) get(ctx context.Context, who *identity, path, accept string) (*http.Response, error) {
+	resp, err := c.send(ctx, path, accept, who.token)
+	if err == nil && resp.StatusCode == http.StatusUnauthorized && who.token != "" {
 		// Another Cubby process may have refreshed the sign-in since, which
 		// retires the token just used.
-		if again, tokenErr := c.token(ctx); tokenErr == nil && again != token && again != "" {
+		if again, tokenErr := c.Auth.Token(ctx); tokenErr == nil && again != who.token {
 			_ = resp.Body.Close() // replaced by the retry's
-			resp, err = c.send(ctx, path, accept, again)
+			who.token = again
+			resp, err = c.send(ctx, path, accept, who.token)
 		}
 	}
 	if err != nil {
@@ -188,6 +224,8 @@ func (c *Client) get(ctx context.Context, path, accept string) (*http.Response, 
 	}
 	defer resp.Body.Close() //nolint:errcheck // the status is what matters
 	switch {
+	case who.lapsed != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized):
+		return nil, who.lapsed // it might have been allowed
 	case resp.StatusCode == http.StatusNotFound:
 		return nil, ErrNotFound
 	case resp.StatusCode == http.StatusUnauthorized:
@@ -201,18 +239,6 @@ func (c *Client) get(ctx context.Context, path, accept string) (*http.Response, 
 	}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&body) // the message is a nicety
 	return nil, fmt.Errorf("GitHub answered %s: %s", resp.Status, body.Message)
-}
-
-// token is the signed-in user's token, or "" when no one is signed in.
-func (c *Client) token(ctx context.Context) (string, error) {
-	if c.Auth == nil {
-		return "", nil
-	}
-	token, err := c.Auth.Token(ctx)
-	if errors.Is(err, ErrNotSignedIn) {
-		return "", nil
-	}
-	return token, err
 }
 
 func (c *Client) send(ctx context.Context, path, accept, token string) (*http.Response, error) {

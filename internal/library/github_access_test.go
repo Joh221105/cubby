@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +24,8 @@ func privateTextbook(t *testing.T) (lib *Library, gh, auth *githubtest.Server, s
 	session = &github.Session{
 		Flow:  &github.DeviceFlow{ClientID: "Iv1.test", Web: auth.URL, HTTP: http.DefaultClient},
 		Store: &memoryStore{},
+		// Tests don't wait to try again.
+		RetryAfter: time.Nanosecond,
 	}
 	lib.UseGitHub(&github.Client{HTTP: http.DefaultClient, API: gh.URL, Auth: session}, session.SignedIn)
 	signIn(t, session, time.Hour)
@@ -78,6 +82,38 @@ func TestFailingToRenewTheSignInDoesntLoseAccess(t *testing.T) {
 	}
 	if app, _ := lib.App(ctx, "dev.john.textbook"); app.Update == nil || app.AccessLost {
 		t.Errorf("after GitHub came back: update = %+v, access lost = %v", app.Update, app.AccessLost)
+	}
+}
+
+// With a sign-in that won't ever renew, public apps still get updates, and
+// private ones say what to do.
+func TestAnUnusableSignInDoesntStopPublicUpdates(t *testing.T) {
+	ctx := context.Background()
+	lib, gh, auth, session := privateTextbook(t)
+	gh.Push("john/guide", false, "main", "aaaaaaa1",
+		textbookFiles(strings.Replace(textbookManifest, "dev.john.textbook", "dev.john.guide", 1)))
+	review, _, err := lib.PrepareGitHub(ctx, "john/guide")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.Install(ctx, review.ID); err != nil {
+		t.Fatal(err)
+	}
+	gh.Push("john/guide", false, "main", "ccccccc3", textbookFiles(textbookManifest))
+
+	signIn(t, session, -time.Hour)
+	auth.TokenError = "incorrect_client_credentials"
+	if err := lib.CheckUpdates(ctx); !errors.Is(err, github.ErrSignInUnusable) {
+		t.Errorf("CheckUpdates() = %v, want ErrSignInUnusable for the private app", err)
+	}
+	if accessLost(t, lib) || !session.SignedIn() {
+		t.Errorf("access lost = %v, signed in = %v", accessLost(t, lib), session.SignedIn())
+	}
+	if app, _ := lib.App(ctx, "dev.john.guide"); app.Update == nil || app.AccessLost {
+		t.Errorf("the public app: update = %+v, access lost = %v; want the update", app.Update, app.AccessLost)
+	}
+	if _, _, err := lib.PrepareGitHub(ctx, "john/textbook"); !errors.Is(err, github.ErrSignInUnusable) || errors.Is(err, ErrNoAccess) {
+		t.Errorf("PrepareGitHub(private) = %v, want ErrSignInUnusable", err)
 	}
 }
 
@@ -151,10 +187,13 @@ func TestExplainingDoesntHoldTheLibraryWhileAskingTheKeychain(t *testing.T) {
 }
 
 type memoryStore struct {
+	mu    sync.Mutex
 	token *github.Token
 }
 
 func (m *memoryStore) Load() (github.Token, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.token == nil {
 		return github.Token{}, github.ErrNotSignedIn
 	}
@@ -162,11 +201,15 @@ func (m *memoryStore) Load() (github.Token, error) {
 }
 
 func (m *memoryStore) Save(t github.Token) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.token = &t
 	return nil
 }
 
 func (m *memoryStore) Delete() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.token = nil
 	return nil
 }

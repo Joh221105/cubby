@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,7 +38,6 @@ func TestATransientRefreshFailureKeepsTheSignIn(t *testing.T) {
 		"a captive portal":        func(gh *githubtest.Server) { gh.TokenBody = "<html>Accept the hotel's terms</html>" },
 		"an empty answer":         func(gh *githubtest.Server) { gh.TokenBody = "{}" },
 		"an unknown error":        func(gh *githubtest.Server) { gh.TokenError = "temporarily_unavailable" },
-		"a wrong client ID":       func(gh *githubtest.Server) { gh.TokenError = "incorrect_client_credentials" },
 		"a proxy's access denied": func(gh *githubtest.Server) { gh.TokenStatus, gh.TokenBody = http.StatusForbidden, "denied" },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -48,9 +48,9 @@ func TestATransientRefreshFailureKeepsTheSignIn(t *testing.T) {
 			if err := s.SignIn(expired()); err != nil {
 				t.Fatal(err)
 			}
-			token, err := s.Token(context.Background())
-			if err == nil || errors.Is(err, github.ErrNotSignedIn) {
-				t.Errorf("Token() = %q, %v; want an error other than ErrNotSignedIn", token, err)
+			token, err := s.Token(testContext(t))
+			if !errors.Is(err, github.ErrCantRenew) || errors.Is(err, github.ErrNotSignedIn) {
+				t.Errorf("Token() = %q, %v; want ErrCantRenew", token, err)
 			}
 			if saved, err := store.Load(); err != nil || saved.Refresh != "ghr_test" {
 				t.Errorf("after the failure the saved sign-in is %+v, %v; want it kept", saved, err)
@@ -68,7 +68,7 @@ func TestATokenThatHasntExpiredYetIsUsedWhenRefreshingFails(t *testing.T) {
 	if err := s.SignIn(token); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.Token(context.Background()); err != nil || got != "old" {
+	if got, err := s.Token(testContext(t)); err != nil || got != "old" {
 		t.Errorf("Token() = %q, %v; want the token that's still good", got, err)
 	}
 }
@@ -84,7 +84,7 @@ func TestARejectedRefreshTokenEndsTheSignIn(t *testing.T) {
 				if err := s.SignIn(expired()); err != nil {
 					t.Fatal(err)
 				}
-				_, err := s.Token(context.Background())
+				_, err := s.Token(testContext(t))
 				if !errors.Is(err, github.ErrNotSignedIn) || s.SignedIn() {
 					t.Errorf("Token() = %v (signed in: %v), want ErrNotSignedIn", err, s.SignedIn())
 				}
@@ -101,7 +101,7 @@ func TestSigningOutOrInDuringARefreshWins(t *testing.T) {
 		t.Fatal(err)
 	}
 	gh.OnToken = func() { _ = s.SignOut() }
-	if _, err := s.Token(context.Background()); !errors.Is(err, github.ErrNotSignedIn) || s.SignedIn() {
+	if _, err := s.Token(testContext(t)); !errors.Is(err, github.ErrNotSignedIn) || s.SignedIn() {
 		t.Errorf("after signing out: Token() = %v (signed in: %v), want ErrNotSignedIn", err, s.SignedIn())
 	}
 
@@ -109,7 +109,7 @@ func TestSigningOutOrInDuringARefreshWins(t *testing.T) {
 		t.Fatal(err)
 	}
 	gh.OnToken = func() { _ = s.SignIn(github.Token{Access: "someone else", Refresh: "ghr_else"}) }
-	if token, err := s.Token(context.Background()); err != nil || token != "someone else" {
+	if token, err := s.Token(testContext(t)); err != nil || token != "someone else" {
 		t.Errorf("after signing in again: Token() = %q, %v; want the new sign-in's", token, err)
 	}
 	if saved, _ := store.Load(); saved.Refresh != "ghr_else" {
@@ -127,7 +127,7 @@ func TestRefreshingASignInSavedAsJSON(t *testing.T) {
 	if err := s.SignIn(token); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.Token(context.Background()); err != nil || got != githubtest.Token {
+	if got, err := s.Token(testContext(t)); err != nil || got != githubtest.Token {
 		t.Errorf("Token() = %q, %v; want the refreshed token", got, err)
 	}
 	if saved, _ := store.Load(); saved.Refresh != "ghr_refreshed" {
@@ -148,8 +148,334 @@ func TestCancelingDuringARefreshKeepsTheNewToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _ = s.Token(ctx) // what it returns doesn't matter, only what's saved
-	if saved, err := store.Load(); err != nil || saved.Refresh != "ghr_refreshed" {
-		t.Errorf("saved %+v, %v; want the refreshed token", saved, err)
+	eventuallySaved(t, store, "ghr_refreshed")
+}
+
+func eventuallySaved(t *testing.T, store github.CredentialStore, refresh string) {
+	t.Helper()
+	var saved github.Token
+	var err error
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if saved, err = store.Load(); err == nil && saved.Refresh == refresh {
+			return
+		}
+	}
+	t.Errorf("saved %+v, %v; want the refresh token %s", saved, err, refresh)
+}
+
+func testContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// Errors about Cubby itself rather than the sign-in, or that GitHub may take
+// back, don't forget it, but retrying won't help either.
+func TestAPermanentRefreshErrorKeepsTheSignInAndSaysWhatToDo(t *testing.T) {
+	for _, code := range []string{"incorrect_client_credentials", "invalid_client", "unauthorized_client"} {
+		for _, status := range []int{http.StatusOK, http.StatusBadRequest, http.StatusUnauthorized} {
+			gh := githubtest.New(t)
+			gh.TokenError, gh.TokenStatus = code, status
+			s := session(gh, &memoryStore{})
+			if err := s.SignIn(expired()); err != nil {
+				t.Fatal(err)
+			}
+			_, err := s.Token(testContext(t))
+			if !errors.Is(err, github.ErrSignInUnusable) || !strings.Contains(err.Error(), "sign out") || !s.SignedIn() {
+				t.Errorf("%s with status %d: Token() = %v (signed in: %v), want ErrSignInUnusable", code, status, err, s.SignedIn())
+			}
+		}
+	}
+
+	// A build without a client ID can't renew anything.
+	gh := githubtest.New(t)
+	s := session(gh, &memoryStore{})
+	s.Flow.ClientID = ""
+	if err := s.SignIn(expired()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Token(testContext(t)); !errors.Is(err, github.ErrSignInUnusable) || !s.SignedIn() {
+		t.Errorf("without a client ID: Token() = %v (signed in: %v), want ErrSignInUnusable", err, s.SignedIn())
+	}
+}
+
+// Public repositories don't need a sign-in, so one that can't be renewed
+// mustn't get in their way, or make private ones look lost.
+func TestASignInThatCantBeRenewedStillReadsPublicRepositories(t *testing.T) {
+	for name, c := range map[string]struct {
+		fail func(auth *githubtest.Server)
+		want error
+	}{
+		"permanent": {func(auth *githubtest.Server) { auth.TokenError = "incorrect_client_credentials" }, github.ErrSignInUnusable},
+		"transient": {func(auth *githubtest.Server) { auth.Close() }, github.ErrCantRenew},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := testContext(t)
+			gh, auth := githubtest.New(t), githubtest.New(t)
+			gh.Push("john/public", false, "main", "aaaaaaa1", files("public")) // without a release
+			gh.Push("john/private", true, "main", "bbbbbbb2", files("private"))
+			c.fail(auth)
+			s := session(auth, &memoryStore{})
+			if err := s.SignIn(expired()); err != nil {
+				t.Fatal(err)
+			}
+			api := client(gh, s)
+
+			public, private := github.Ref{Owner: "john", Repo: "public"}, github.Ref{Owner: "john", Repo: "private"}
+			got, err := api.Resolve(ctx, public)
+			if err != nil || got.Ref != "main" || got.SHA != "aaaaaaa1" {
+				t.Errorf("Resolve(public) = %+v, %v", got, err)
+			}
+			if _, err := api.Download(ctx, public, "aaaaaaa1", filepath.Join(t.TempDir(), "src")); err != nil {
+				t.Errorf("Download(public) = %v", err)
+			}
+			public.Ref = "nope"
+			if _, err := api.Resolve(ctx, public); !errors.Is(err, github.ErrNotFound) || errors.Is(err, c.want) {
+				t.Errorf("Resolve(public@nope) = %v, want ErrNotFound", err)
+			}
+
+			_, resolveErr := api.Resolve(ctx, private)
+			_, downloadErr := api.Download(ctx, private, "bbbbbbb2", filepath.Join(t.TempDir(), "src"))
+			_, userErr := api.User(ctx)
+			for what, err := range map[string]error{"Resolve(private)": resolveErr, "Download(private)": downloadErr, "User()": userErr} {
+				if !errors.Is(err, c.want) || errors.Is(err, github.ErrNotFound) || errors.Is(err, github.ErrUnauthorized) {
+					t.Errorf("%s = %v, want only %v", what, err, c.want)
+				}
+			}
+			if !s.SignedIn() {
+				t.Error("the sign-in was forgotten")
+			}
+		})
+	}
+}
+
+// Canceling, or quitting, doesn't wait for a refresh, which finishes on its
+// own. Everyone who needs a token meanwhile shares the one refresh.
+func TestCallersDontWaitForARefreshTheyGaveUpOn(t *testing.T) {
+	release := make(chan struct{})
+	var requests atomic.Int64
+	gh := githubtest.New(t)
+	gh.OnToken = func() { requests.Add(1); <-release }
+	store := &memoryStore{}
+	s := session(gh, store)
+	if err := s.SignIn(expired()); err != nil {
+		t.Fatal(err)
+	}
+
+	patient := make(chan error, 1)
+	go func() {
+		token, err := s.Token(testContext(t))
+		if err == nil && token != githubtest.Token {
+			err = fmt.Errorf("token %q", token)
+		}
+		patient <- err
+	}()
+	// If callers do wait, the refresh is let go so that they finish late
+	// rather than never.
+	unstick := time.AfterFunc(3*time.Second, func() { close(release) })
+	start := time.Now()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			if _, err := s.Token(ctx); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("Token() = %v, want context.DeadlineExceeded", err)
+			}
+		})
+	}
+	wg.Wait()
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Errorf("callers that gave up after 50ms waited %v", waited)
+	}
+	if unstick.Stop() {
+		close(release)
+	}
+	if err := <-patient; err != nil {
+		t.Errorf("the caller that waited: %v", err)
+	}
+	eventuallySaved(t, store, "ghr_refreshed")
+	if n := requests.Load(); n != 1 {
+		t.Errorf("%d refreshes, want 1 shared by all", n)
+	}
+}
+
+// Checking many apps while GitHub can't be reached shouldn't wait on each.
+func TestARecentRefreshFailureIsRemembered(t *testing.T) {
+	var requests atomic.Int64
+	gh := githubtest.New(t)
+	gh.OnToken = func() { requests.Add(1) }
+	gh.TokenStatus, gh.TokenBody = http.StatusBadGateway, "down"
+	s := session(gh, &memoryStore{})
+	s.RetryAfter = 300 * time.Millisecond
+	if err := s.SignIn(expired()); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if _, err := s.Token(testContext(t)); !errors.Is(err, github.ErrCantRenew) {
+			t.Errorf("Token() = %v, want ErrCantRenew", err)
+		}
+	}
+	if n := requests.Load(); n != 1 {
+		t.Errorf("%d refreshes in a row, want 1", n)
+	}
+
+	// Another sign-in isn't held to it, and this one is tried again later.
+	other := expired()
+	other.Refresh = "ghr_other"
+	if err := s.SignIn(other); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = s.Token(testContext(t))
+	if n := requests.Load(); n != 2 {
+		t.Errorf("%d refreshes after signing in again, want 2", n)
+	}
+	time.Sleep(2 * s.RetryAfter)
+	_, _ = s.Token(testContext(t))
+	if n := requests.Load(); n != 3 {
+		t.Errorf("%d refreshes after a while, want 3", n)
+	}
+}
+
+// Of two processes refreshing at once, the one GitHub turned down may give
+// up on the sign-in before the other has its answer. That mustn't look like
+// the user signing out.
+func TestALateRefreshSurvivesAnotherProcessGivingUp(t *testing.T) {
+	ctx := testContext(t)
+	arrived, release := make(chan struct{}), make(chan struct{})
+	var requests atomic.Int64
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) > 1 {
+			_, _ = w.Write([]byte(`{"error":"bad_refresh_token"}`))
+			return
+		}
+		close(arrived)
+		<-release
+		_, _ = w.Write([]byte(`{"access_token":"new","refresh_token":"ghr_new","expires_in":28800}`))
+	}))
+	t.Cleanup(slow.Close)
+	store := &memoryStore{}
+	if err := store.Save(expired()); err != nil {
+		t.Fatal(err)
+	}
+	process := func() *github.Session {
+		return &github.Session{Flow: &github.DeviceFlow{ClientID: "Iv1.test", Web: slow.URL, HTTP: http.DefaultClient}, Store: store}
+	}
+	winner, loser := process(), process()
+
+	type result struct {
+		token string
+		err   error
+	}
+	won := make(chan result, 1)
+	go func() {
+		token, err := winner.Token(ctx)
+		won <- result{token, err}
+	}()
+	<-arrived
+	if _, err := loser.Token(ctx); !errors.Is(err, github.ErrNotSignedIn) || loser.SignedIn() {
+		t.Errorf("the loser: Token() = %v (signed in: %v), want ErrNotSignedIn", err, loser.SignedIn())
+	}
+	before := requests.Load()
+	if _, err := process().Token(ctx); !errors.Is(err, github.ErrNotSignedIn) || requests.Load() != before {
+		t.Errorf("a third process: Token() = %v, asking GitHub %d more times; want ErrNotSignedIn without asking", err, requests.Load()-before)
+	}
+	close(release)
+	if r := <-won; r.err != nil || r.token != "new" {
+		t.Errorf("the winner: Token() = %q, %v; want the new token", r.token, r.err)
+	}
+	for name, s := range map[string]*github.Session{"winner": winner, "loser": loser} {
+		if token, err := s.Token(ctx); err != nil || token != "new" || !s.SignedIn() {
+			t.Errorf("the %s afterwards: Token() = %q, %v (signed in: %v); want the new token", name, token, err, s.SignedIn())
+		}
+	}
+}
+
+// slowSave signals when a save starts, and takes a while.
+type slowSave struct {
+	memoryStore
+	started chan struct{}
+}
+
+func (s *slowSave) Save(t github.Token) error {
+	s.started <- struct{}{}
+	time.Sleep(200 * time.Millisecond)
+	return s.memoryStore.Save(t)
+}
+
+func TestSigningOutWhileARefreshIsBeingSavedWins(t *testing.T) {
+	gh := githubtest.New(t)
+	store := &slowSave{started: make(chan struct{}, 1)}
+	if err := store.memoryStore.Save(expired()); err != nil {
+		t.Fatal(err)
+	}
+	s := session(gh, store)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = s.Token(testContext(t))
+	}()
+	<-store.started
+	if err := s.SignOut(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if s.SignedIn() {
+		t.Error("the refresh undid the sign-out")
+	}
+}
+
+type fullStore struct {
+	memoryStore
+	full atomic.Bool
+}
+
+func (f *fullStore) Save(t github.Token) error {
+	if f.full.Load() {
+		return errors.New("the keychain is locked")
+	}
+	return f.memoryStore.Save(t)
+}
+
+// GitHub has retired the old token by then, so the new one is all there is.
+func TestARefreshThatCantBeSavedIsStillUsed(t *testing.T) {
+	var requests atomic.Int64
+	gh := githubtest.New(t)
+	gh.OnToken = func() { requests.Add(1) }
+	store := &fullStore{}
+	s := session(gh, store)
+	if err := s.SignIn(expired()); err != nil {
+		t.Fatal(err)
+	}
+	store.full.Store(true)
+	for range 2 {
+		if token, err := s.Token(testContext(t)); err != nil || token != githubtest.Token {
+			t.Errorf("Token() = %q, %v; want the new token", token, err)
+		}
+	}
+	if n := requests.Load(); n != 1 {
+		t.Errorf("%d refreshes, want 1", n)
+	}
+	store.full.Store(false)
+	if _, err := s.Token(testContext(t)); err != nil {
+		t.Error(err)
+	}
+	eventuallySaved(t, store, "ghr_refreshed")
+
+	// Signing out forgets an unsaved token too.
+	if err := s.SignIn(expired()); err != nil {
+		t.Fatal(err)
+	}
+	store.full.Store(true)
+	if _, err := s.Token(testContext(t)); err != nil {
+		t.Error(err)
+	}
+	if err := s.SignOut(); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := s.Token(testContext(t)); !errors.Is(err, github.ErrNotSignedIn) {
+		t.Errorf("after signing out: Token() = %q, %v; want ErrNotSignedIn", token, err)
 	}
 }
 
@@ -158,7 +484,7 @@ func TestCancelingDuringARefreshKeepsTheNewToken(t *testing.T) {
 func TestTwoProcessesRefreshingAtOnceBothStaySignedIn(t *testing.T) {
 	gh := githubtest.New(t)
 	gh.SingleUse = true
-	store := &sharedStore{memoryStore: memoryStore{}, saveDelay: 100 * time.Millisecond}
+	store := &sharedStore{saveDelay: 100 * time.Millisecond}
 	if err := store.Save(expired()); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +497,7 @@ func TestTwoProcessesRefreshingAtOnceBothStaySignedIn(t *testing.T) {
 	for range 2 {
 		s := session(gh, store) // each process has a Session of its own
 		wg.Go(func() {
-			if token, err := s.Token(context.Background()); err != nil || token != githubtest.Token {
+			if token, err := s.Token(testContext(t)); err != nil || token != githubtest.Token {
 				t.Errorf("Token() = %q, %v; want %q", token, err, githubtest.Token)
 			}
 		})
@@ -187,7 +513,7 @@ func TestTwoProcessesRefreshingAtOnceBothStaySignedIn(t *testing.T) {
 func TestARequestIsRetriedWhenAnotherProcessRefreshed(t *testing.T) {
 	gh := githubtest.New(t)
 	auth := &changingToken{tokens: []string{"retired", githubtest.Token}}
-	if login, err := client(gh, auth).User(context.Background()); err != nil || login != "friend" {
+	if login, err := client(gh, auth).User(testContext(t)); err != nil || login != "friend" {
 		t.Errorf("User() = %q, %v; want it retried with the new token", login, err)
 	}
 
@@ -235,7 +561,7 @@ func TestTheTokenStaysWithGitHubOnARedirect(t *testing.T) {
 	t.Cleanup(api.Close)
 	t.Setenv("CUBBY_GITHUB_API_URL", api.URL)
 
-	if _, err := github.NewClient(staticToken("secret")).User(context.Background()); err != nil {
+	if _, err := github.NewClient(staticToken("secret")).User(testContext(t)); err != nil {
 		t.Fatal(err)
 	}
 	if leaked != "" {

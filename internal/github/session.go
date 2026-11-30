@@ -1,6 +1,7 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,18 +26,51 @@ type CredentialStore interface {
 type Session struct {
 	Flow  *DeviceFlow
 	Store CredentialStore
+	// RetryAfter is how long a failed refresh is remembered instead of tried
+	// again, so that checking many apps while GitHub can't be reached
+	// doesn't wait for each; 0 means a few seconds.
+	RetryAfter time.Duration
 
-	mu sync.Mutex // one refresh at a time in this process; a refresh token works only once
+	// mu guards the fields below and makes checking the store and then
+	// changing it one step. It's never held while talking to GitHub.
+	mu     sync.Mutex
+	flight *refresh // the refresh in progress, if any; a refresh token works only once
+	failed struct {
+		token Token
+		err   error
+		at    time.Time
+	}
+	// unsaved is a token that couldn't be saved over replaced, which GitHub
+	// has retired. It's used, and saving it retried, while replaced is still
+	// what's saved.
+	unsaved  *Token
+	replaced Token
 }
 
-// refreshMargin renews tokens this long before they expire, so a request
-// never starts with a token that runs out partway.
-const refreshMargin = 2 * time.Minute
+// refresh is one refresh, shared by everyone who needs a token meanwhile.
+// token and err are set once done is closed.
+type refresh struct {
+	done  chan struct{}
+	token string
+	err   error
+}
+
+// Errors from a sign-in that couldn't be renewed, but isn't over.
+var (
+	// ErrCantRenew means trying again later can work.
+	ErrCantRenew = errors.New("couldn't renew your GitHub sign-in; check your internet connection and try again")
+	// ErrSignInUnusable means trying again won't help.
+	ErrSignInUnusable = errors.New("Cubby can't renew your GitHub sign-in; sign out of GitHub, then sign in again") //nolint:staticcheck // starts with a name
+)
 
 const (
-	// refreshTimeout bounds a refresh, which keeps going when its caller
-	// gives up.
-	refreshTimeout = 30 * time.Second
+	// refreshMargin renews tokens this long before they expire, so a request
+	// never starts with a token that runs out partway.
+	refreshMargin = 2 * time.Minute
+	// refreshTimeout bounds a refresh, which keeps going when its callers
+	// give up.
+	refreshTimeout    = 30 * time.Second
+	defaultRetryAfter = 5 * time.Second
 	// After GitHub rejects a refresh token, how long and how often to look
 	// for the sign-in of another process that used it first.
 	settleTime     = 1500 * time.Millisecond
@@ -44,47 +78,119 @@ const (
 )
 
 // Token returns a current access token, refreshing and saving it if it's
-// about to expire. It returns ErrNotSignedIn when no one is signed in or the
-// sign-in can no longer be renewed, which also forgets it. Any other error,
-// such as being offline, leaves the sign-in as it was.
+// about to expire. It returns ErrNotSignedIn when no one is signed in or
+// GitHub no longer accepts the sign-in, and ErrCantRenew or
+// ErrSignInUnusable when the sign-in is kept but can't be used now. A caller
+// that gives up returns at once; the refresh finishes without it.
 func (s *Session) Token(ctx context.Context) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	t, err := s.Store.Load()
-	if err != nil {
-		return "", err
+	s.mu.Lock()
+	t, err := s.load()
+	if err != nil || !t.needsRefresh() {
+		s.mu.Unlock()
+		return t.Access, err
 	}
-	if !t.needsRefresh() {
-		return t.Access, nil
+	f := s.flight
+	if f == nil {
+		f = &refresh{done: make(chan struct{})}
+		s.flight = f
+		// Once GitHub has answered, the old refresh token is spent, so this
+		// mustn't stop with its caller.
+		go s.run(context.WithoutCancel(ctx), f)
 	}
-	if !t.refreshable() {
-		return "", errors.Join(ErrNotSignedIn, s.Store.Delete())
-	}
+	s.mu.Unlock()
 
-	// Once GitHub has answered, the old refresh token is spent, so a caller
-	// that gives up mustn't lose the new one.
-	refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
-	defer cancel()
-	fresh, err := s.Flow.Refresh(refreshCtx, t.Refresh)
-	switch {
-	case err == nil:
-		// Signing out, or in as someone else, during the refresh wins.
-		if saved, err := s.Store.Load(); errors.Is(err, ErrNotSignedIn) {
-			return "", err
-		} else if err == nil && !saved.same(t) {
-			return saved.Access, nil
-		}
-		return fresh.Access, s.Store.Save(fresh)
-	case errors.Is(err, ErrRefreshRejected):
-		return s.afterRejection(t, err)
-	case time.Now().Before(t.Expiry):
-		return t.Access, nil // good for a little longer
-	default:
-		return "", fmt.Errorf("renewing the GitHub sign-in: %w", err)
+	select {
+	case <-f.done:
+		return f.token, f.err
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
+}
+
+func (s *Session) run(ctx context.Context, f *refresh) {
+	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
+	defer cancel()
+	f.token, f.err = s.refresh(ctx)
+	s.mu.Lock()
+	s.flight = nil
+	s.mu.Unlock()
+	close(f.done)
+}
+
+// refresh renews the saved token. Only one runs at a time.
+func (s *Session) refresh(ctx context.Context) (string, error) {
+	t, err := s.startRefresh()
+	if err != nil || !t.needsRefresh() {
+		return t.Access, err
+	}
+	if err := s.recentFailure(t); err != nil {
+		return t.orElse(err)
+	}
+	fresh, err := s.Flow.Refresh(ctx, t.Refresh)
+	if err == nil {
+		return s.keep(t, fresh)
+	}
+	if errors.Is(err, ErrRefreshRejected) {
+		return s.afterRejection(t, err)
+	}
+	if !errors.Is(err, ErrSignInUnusable) {
+		err = fmt.Errorf("%w (%w)", ErrCantRenew, err)
+	}
+	s.mu.Lock()
+	s.failed.token, s.failed.err, s.failed.at = t, err, time.Now()
+	s.mu.Unlock()
+	return t.orElse(err)
+}
+
+// startRefresh returns the token to refresh, or the answer if there's no
+// need to ask GitHub: a token that's current, or an error.
+func (s *Session) startRefresh() (Token, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, err := s.load()
+	switch {
+	case err != nil || !t.needsRefresh():
+		return t, err
+	case !t.refreshable():
+		s.unsaved = nil
+		return Token{}, errors.Join(ErrNotSignedIn, s.Store.Delete())
+	}
+	return t, nil
+}
+
+// recentFailure is why refreshing t failed a moment ago, if it did.
+func (s *Session) recentFailure(t Token) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failed.token.same(t) && time.Since(s.failed.at) < cmp.Or(s.RetryAfter, defaultRetryAfter) {
+		return s.failed.err
+	}
+	return nil
+}
+
+// keep saves the token that replaces old and returns it for use, unless the
+// user signed out, or in as someone else, during the refresh.
+func (s *Session) keep(old, fresh Token) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	saved, err := s.current()
+	switch {
+	case errors.Is(err, ErrNotSignedIn):
+		return "", err
+	case err == nil && !saved.same(old):
+		return saved.orElse(ErrCantRenew)
+	}
+	if s.unsaved == nil {
+		s.replaced = old
+	}
+	s.unsaved = &fresh // until it's saved; GitHub has already retired the old one
+	if s.Store.Save(fresh) == nil {
+		s.unsaved = nil
+	}
+	return fresh.Access, nil
 }
 
 // afterRejection decides whether a rejected refresh token ends the sign-in.
@@ -93,26 +199,75 @@ func (s *Session) Token(ctx context.Context) (string, error) {
 // about to save the token it got.
 func (s *Session) afterRejection(rejected Token, cause error) (string, error) {
 	for deadline := time.Now().Add(settleTime); ; time.Sleep(settleInterval) {
-		saved, err := s.Store.Load()
-		if err != nil {
-			return "", err // signed out meanwhile, or the store can't be read
-		}
-		if !saved.same(rejected) {
-			if saved.needsRefresh() {
-				return "", fmt.Errorf("renewing the GitHub sign-in: %w", cause) // the next call refreshes it
-			}
-			return saved.Access, nil
-		}
-		if time.Now().After(deadline) {
-			return "", errors.Join(ErrNotSignedIn, cause, s.Store.Delete())
+		token, done, err := s.settle(rejected, cause, time.Now().After(deadline))
+		if done {
+			return token, err
 		}
 	}
+}
+
+// settle looks once for another process's token, giving up on the sign-in
+// if this is the last look.
+func (s *Session) settle(rejected Token, cause error, last bool) (token string, done bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	saved, err := s.current()
+	switch {
+	case err != nil: // signed out meanwhile, or the store can't be read
+		return "", true, err
+	case !saved.same(rejected):
+		token, err = saved.orElse(ErrCantRenew)
+		return token, true, err
+	case !last:
+		return "", false, nil
+	}
+	// Not deleted: the other process may still be waiting for GitHub's
+	// answer, and has to tell this from the user signing out.
+	saved.Rejected = true
+	s.unsaved = nil
+	return "", true, errors.Join(ErrNotSignedIn, cause, s.Store.Save(saved))
+}
+
+// current returns the token in use, even a rejected one. mu must be held.
+func (s *Session) current() (Token, error) {
+	t, err := s.Store.Load()
+	if errors.Is(err, ErrNotSignedIn) || (err == nil && s.unsaved != nil && !t.same(s.replaced)) {
+		s.unsaved = nil // signed out, or in again, elsewhere
+	}
+	if err != nil || s.unsaved == nil {
+		return t, err
+	}
+	fresh := *s.unsaved
+	if s.Store.Save(fresh) == nil {
+		s.unsaved = nil
+	}
+	return fresh, nil
+}
+
+// load is current without rejected tokens. mu must be held.
+func (s *Session) load() (Token, error) {
+	t, err := s.current()
+	if err == nil && t.Rejected {
+		err = ErrNotSignedIn
+	}
+	if err != nil {
+		return Token{}, err
+	}
+	return t, nil
 }
 
 // same reports whether t and u are the same sign-in. Their times can differ
 // in how they're represented, so they aren't compared.
 func (t Token) same(u Token) bool {
 	return t.Access == u.Access && t.Refresh == u.Refresh
+}
+
+// orElse returns t's access token if it hasn't expired, and otherwise err.
+func (t Token) orElse(err error) (string, error) {
+	if t.Rejected || (!t.Expiry.IsZero() && !time.Now().Before(t.Expiry)) {
+		return "", err
+	}
+	return t.Access, nil
 }
 
 // needsRefresh reports whether t has expired or is about to.
@@ -125,19 +280,25 @@ func (t Token) refreshable() bool {
 	return t.Refresh != "" && (t.RefreshExpiry.IsZero() || !time.Now().After(t.RefreshExpiry))
 }
 
-// SignedIn reports whether a token is saved.
+// SignedIn reports whether a token is saved that GitHub hasn't rejected.
 func (s *Session) SignedIn() bool {
-	_, err := s.Store.Load()
-	return err == nil
+	t, err := s.Store.Load()
+	return err == nil && !t.Rejected
 }
 
 // SignIn saves the token a finished device flow returned.
 func (s *Session) SignIn(t Token) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unsaved = nil
 	return s.Store.Save(t)
 }
 
 // SignOut forgets the saved token.
 func (s *Session) SignOut() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unsaved = nil
 	return s.Store.Delete()
 }
 
