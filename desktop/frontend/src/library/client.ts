@@ -94,10 +94,11 @@ export interface LibraryClient {
   /** Opens the folder holding a file. */
   showFile(path: string): Promise<void>;
 
-  /** Calls listener for each cubby:// link or .cubby file Cubby is asked to open. */
+  /**
+   * Calls listener for each cubby:// link or .cubby file Cubby is asked to
+   * open, including before the UI loaded. Each is passed on exactly once.
+   */
   onOpen(listener: (request: OpenRequest) => void): () => void;
-  /** What Cubby was asked to open before the UI loaded, if anything. */
-  takeOpenRequest(): Promise<OpenRequest | null>;
 }
 
 let client: Promise<LibraryClient> | undefined;
@@ -200,14 +201,15 @@ const desktopClient: LibraryClient = {
   },
   showFile: (path) => LibraryService.ShowFile(path),
 
-  // The event says a request arrived; taking it makes sure it's handled once.
-  onOpen: (listener) =>
-    Events.On("library:open", () => {
-      void LibraryService.TakeOpenRequest().then((r) => r && listener(openFromGo(r)));
-    }),
-  takeOpenRequest: async () => {
-    const r = await LibraryService.TakeOpenRequest();
-    return r ? openFromGo(r) : null;
+  onOpen(listener) {
+    const takeAll = async () => {
+      for (let r = await LibraryService.TakeOpenRequest(); r; r = await LibraryService.TakeOpenRequest()) {
+        listener(openFromGo(r));
+      }
+    };
+    const unsubscribe = Events.On("library:open", () => void takeAll());
+    void takeAll();
+    return unsubscribe;
   },
 };
 

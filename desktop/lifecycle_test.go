@@ -85,6 +85,30 @@ func TestFreeUpSpaceRemovesWhatItPreviews(t *testing.T) {
 	}
 }
 
+// What can't be removed is reported, and isn't counted as removed.
+func TestFreeUpSpaceReportsWhatStays(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs a folder its owner can't change")
+	}
+	s, root := startService(t)
+	for _, version := range []string{"1.0.0", "1.1.0", "1.2.0"} {
+		importSite(t, s, version)
+	}
+	app := filepath.Join(root, "apps", siteID)
+	if err := os.Chmod(app, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(app, 0o700) })
+
+	result := s.FreeUpSpace(t.Context())
+	if !strings.Contains(result.Error, "removing Site 1.0.0") || len(result.Removed.Items) != 0 || result.Removed.Bytes != 0 {
+		t.Errorf("FreeUpSpace() = %+v, want 1.0.0 reported as staying", result)
+	}
+	if versions, err := s.Versions(t.Context(), siteID); err != nil || len(versions) != 3 {
+		t.Errorf("Versions() = %+v, %v; want all three", versions, err)
+	}
+}
+
 func TestDismissIncomingKeepsTheCurrentVersion(t *testing.T) {
 	ctx := t.Context()
 	s, _ := startService(t)

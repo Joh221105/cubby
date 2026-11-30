@@ -27,34 +27,18 @@ func main() {
 	}
 
 	library := &LibraryService{}
-	app := application.New(application.Options{
-		Name:        "Cubby",
-		Description: "A launcher for your own local-first apps",
-		// Opening a cubby:// link or a .cubby file while Cubby runs starts a
-		// second copy (on Windows), which hands it over and quits.
-		SingleInstance: &application.SingleInstanceOptions{
-			UniqueID: "dev.john.cubby",
-			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
-				for _, arg := range data.Args {
-					library.openArg(arg)
-				}
-			},
-		},
-		// Windows reports a .cubby file Cubby was started with (macOS uses
-		// ApplicationOpenedWithFile below).
-		FileAssociations: []string{bundle.Ext},
-		ShouldQuit:       library.confirmQuit,
-		Assets: application.AssetOptions{
-			Handler:    application.AssetFileServerFS(assets),
-			Middleware: withContentSecurityPolicy,
-		},
-		Mac: application.MacOptions{
-			ApplicationShouldTerminateAfterLastWindowClosed: true,
-		},
+	app := application.New(appOptions(library))
+	// What Cubby is opened with can arrive as soon as it runs, so this comes
+	// before anything that can fail.
+	app.Event.OnApplicationEvent(events.Common.ApplicationLaunchedWithUrl, func(e *application.ApplicationEvent) {
+		library.openArg(e.Context().URL())
+	})
+	app.Event.OnApplicationEvent(events.Common.ApplicationOpenedWithFile, func(e *application.ApplicationEvent) {
+		library.openArg(e.Context().Filename())
 	})
 
 	if err := library.openLibrary(context.Background()); err != nil {
-		reportOpenError(app, err)
+		reportOpenError(errorHostOf(app), err, library.takeOpenRequests)
 		return
 	}
 	app.RegisterService(application.NewServiceWithOptions(library, application.ServiceOptions{Route: appFilesRoute}))
@@ -77,14 +61,37 @@ func main() {
 		library.importDropped(e.Context().DroppedFiles())
 	})
 	library.window = window
-	app.Event.OnApplicationEvent(events.Common.ApplicationLaunchedWithUrl, func(e *application.ApplicationEvent) {
-		library.openArg(e.Context().URL())
-	})
-	app.Event.OnApplicationEvent(events.Common.ApplicationOpenedWithFile, func(e *application.ApplicationEvent) {
-		library.openArg(e.Context().Filename())
-	})
 
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
+	}
+}
+
+// appOptions are the options Cubby's window and everything it loads run with.
+func appOptions(library *LibraryService) application.Options {
+	return application.Options{
+		Name:        "Cubby",
+		Description: "A launcher for your own local-first apps",
+		// Opening a cubby:// link or a .cubby file while Cubby runs starts a
+		// second copy (on Windows), which hands it over and quits.
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: "dev.john.cubby",
+			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
+				for _, arg := range data.Args {
+					library.openArg(arg)
+				}
+			},
+		},
+		// Windows reports a .cubby file Cubby was started with (both platforms
+		// report it as an event; see main).
+		FileAssociations: []string{bundle.Ext},
+		ShouldQuit:       library.confirmQuit,
+		Assets: application.AssetOptions{
+			Handler:    application.AssetFileServerFS(assets),
+			Middleware: withContentSecurityPolicy,
+		},
+		Mac: application.MacOptions{
+			ApplicationShouldTerminateAfterLastWindowClosed: true,
+		},
 	}
 }

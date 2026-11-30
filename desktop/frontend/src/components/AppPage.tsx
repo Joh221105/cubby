@@ -6,7 +6,6 @@ import { AppDetails } from "./AppDetails";
 import { CollectionsPanel } from "./CollectionsPanel";
 import { CrashReport } from "./CrashReport";
 import { IncomingPanel } from "./IncomingPanel";
-import { Lightbox } from "./Lightbox";
 import { PlayButton } from "./PlayButton";
 import { Readme } from "./Readme";
 import { SharePanel } from "./SharePanel";
@@ -20,6 +19,8 @@ export interface AppPageActions {
   onAddToCollection: (app: LibraryApp, name: string) => void;
   onRemoveFromCollection: (app: LibraryApp, collectionId: number) => void;
   onOpenExternal: (url: string) => void;
+  /** Shows a screenshot at full size. */
+  onViewScreenshot: (app: LibraryApp, index: number) => void;
   onReviewUpdate: (app: LibraryApp) => void;
   onCheckForUpdates: () => void;
   onCopy: (text: string) => Promise<void>;
@@ -49,7 +50,6 @@ export function AppPage({
   now: number;
   actions: AppPageActions;
 }) {
-  const [viewing, setViewing] = useState<number | null>(null);
   const [sharing, setSharing] = useState(false);
   const github = app.source.github;
 
@@ -132,7 +132,7 @@ export function AppPage({
             <section className="panel" aria-label="Screenshots">
               <div className="shots">
                 {app.screenshotUrls.map((url, i) => (
-                  <button key={url} type="button" className="shots__thumb" onClick={() => setViewing(i)}>
+                  <button key={url} type="button" className="shots__thumb" onClick={() => actions.onViewScreenshot(app, i)}>
                     <img src={url} alt={`Screenshot ${i + 1}`} loading="lazy" draggable={false} />
                   </button>
                 ))}
@@ -155,10 +155,6 @@ export function AppPage({
           <CollectionsPanel app={app} collections={collections} actions={actions} />
         </aside>
       </div>
-
-      {viewing !== null && (
-        <Lightbox urls={app.screenshotUrls} index={viewing} onChange={setViewing} onClose={() => setViewing(null)} />
-      )}
     </article>
   );
 }

@@ -26,6 +26,7 @@ async function show(app: LibraryApp, versions: AppVersion[] = []) {
     onAddToCollection: vi.fn(),
     onRemoveFromCollection: vi.fn(),
     onOpenExternal: vi.fn(),
+    onViewScreenshot: vi.fn(),
     onReviewUpdate: vi.fn(),
     onCheckForUpdates: vi.fn(),
     onCopy: vi.fn(),

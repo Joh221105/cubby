@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { useModal } from "../dialog";
 import type { LibraryApp } from "../library/types";
 import { appBadges, recentApps, searchApps } from "../library/view";
 import { AppArt } from "./AppArt";
@@ -19,6 +20,8 @@ export function CommandPalette({
   onOpen: (app: LibraryApp) => void;
   onClose: () => void;
 }) {
+  const dialog = useRef<HTMLDivElement>(null);
+  useModal(dialog, { onClose });
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const results = useMemo(
@@ -42,7 +45,9 @@ export function CommandPalette({
   return (
     <div className="palette__backdrop" onMouseDown={onClose}>
       <div
+        ref={dialog}
         className="palette"
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Find an app"
@@ -71,9 +76,6 @@ export function CommandPalette({
               case "Enter":
                 event.preventDefault();
                 choose(highlighted, event.shiftKey);
-                break;
-              case "Escape":
-                onClose();
                 break;
             }
           }}

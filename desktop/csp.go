@@ -14,14 +14,17 @@ import (
 const contentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; " +
 	"connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
-// devServerEnv is set by `wails3 dev`, where Wails proxies Vite's dev server.
-// Its pages need inline script and a WebSocket, so the policy is left off.
-const devServerEnv = "FRONTEND_DEVSERVER_URL"
+// usesDevServer reports whether the window shows pages from Vite's dev server,
+// which need inline script and a WebSocket, so can't have the policy. Wails
+// proxies the server `wails3 dev` names in the environment, in dev builds only.
+func usesDevServer(dev bool) bool {
+	return dev && os.Getenv("FRONTEND_DEVSERVER_URL") != ""
+}
 
 // withContentSecurityPolicy adds the policy to everything Cubby's window
 // loads. App files replace it with a stricter one (see files.go).
 func withContentSecurityPolicy(next http.Handler) http.Handler {
-	if os.Getenv(devServerEnv) != "" {
+	if usesDevServer(devBuild) {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

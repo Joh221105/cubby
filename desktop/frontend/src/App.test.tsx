@@ -16,14 +16,23 @@ async function open(app?: string) {
   await act(() => vi.dynamicImportSettled()); // the sample library's
   await wait(0);
   if (app) {
-    const row = [...document.querySelectorAll<HTMLElement>(".sidebar .row")].find((r) => r.querySelector(".row__name")?.textContent === app);
-    if (!row) {
-      throw new Error(`no ${app} in the sidebar`);
-    }
-    await click(row);
-    await wait(0);
+    await select(app);
   }
 }
+
+async function select(app: string) {
+  const row = [...document.querySelectorAll<HTMLElement>(".sidebar .row")].find((r) => r.querySelector(".row__name")?.textContent === app);
+  if (!row) {
+    throw new Error(`no ${app} in the sidebar`);
+  }
+  await click(row);
+  await wait(0);
+}
+
+/** Opens a cubby:// link to a repository. */
+const openLink = (repo: string) => act(async () => (window as Window & { cubbyOpen?: (target: string) => void }).cubbyOpen?.(repo));
+const dialogs = () =>
+  [...document.querySelectorAll("[role=dialog]")].map((d) => d.querySelector("h2, h3")?.textContent?.trim() ?? d.getAttribute("aria-label"));
 
 const names = () => [...document.querySelectorAll(".sidebar [aria-expanded] + .group__apps .row__name")].map((el) => el.textContent);
 const notice = () => document.querySelector(".notice")?.textContent ?? "";
@@ -114,6 +123,26 @@ describe("uninstalling", () => {
     expect(document.activeElement?.tagName).toBe("MAIN"); // the button that had focus is gone
   });
 
+  it("scrolls back to the top, as when leaving a page any other way", async () => {
+    await open("Notes");
+    await click(button("Uninstall…"));
+    const scrollTo = vi.spyOn(Element.prototype, "scrollTo");
+    await click(button("Uninstall, keep data"));
+    await wait(1000);
+    expect(scrollTo).toHaveBeenCalledWith({ top: 0 });
+    scrollTo.mockRestore();
+  });
+
+  it("stays on another app's page that's been opened meanwhile", async () => {
+    await open("Notes");
+    await click(button("Uninstall…"));
+    await click(button("Uninstall, keep data"));
+    await select("Pixel Paint");
+    await wait(1000);
+    expect(names()).not.toContain("Notes");
+    expect(find(".hero h1", "Pixel Paint")).toBeTruthy();
+  });
+
   it("warns about files that stayed", async () => {
     await open("Pixel Paint");
     await click(button("Uninstall…"));
@@ -158,4 +187,92 @@ describe("freeing up space", () => {
     await click(button("Close"));
     expect(document.activeElement).toBe(button("Free up space…"));
   });
+});
+
+describe("a link opened while something else is open", () => {
+  it("waits for a dialog to close, and is then shown", async () => {
+    await open("Notes");
+    await click(button("Uninstall…"));
+    await openLink("john/one");
+    await openLink("john/two");
+    await wait(1000);
+    expect(dialogs()).toEqual(["Uninstall Notes?"]);
+    expect(document.querySelector("[role=dialog]")?.contains(document.activeElement)).toBe(true);
+
+    await press("Escape");
+    expect(dialogs()).toEqual(["Install from GitHub"]);
+    await wait(1000);
+    expect(text()).toContain("github.com/john/one");
+    expect(document.querySelector("[role=dialog]")?.contains(document.activeElement)).toBe(true);
+    await press("Escape");
+    expect(dialogs()).toEqual(["Install from GitHub"]);
+    await wait(1000);
+    expect(text()).toContain("github.com/john/two");
+    expect(text()).not.toContain("github.com/john/one");
+    await press("Escape");
+    expect(dialogs()).toEqual([]);
+    expect(names()).toContain("Notes");
+  });
+
+  it("is shown once what was being done is done", async () => {
+    await open("Notes");
+    await click(button("Uninstall…"));
+    await click(button("Uninstall, keep data"));
+    await openLink("john/one");
+    expect(dialogs()).toEqual(["Uninstall Notes?"]);
+    await wait(2000);
+    expect(dialogs()).toEqual(["Install from GitHub"]);
+    expect(names()).not.toContain("Notes");
+  });
+
+  it("waits for a screenshot, the palette, and freeing up space", async () => {
+    await open("Pixel Paint");
+    await click(document.querySelector<HTMLElement>(".shots__thumb") ?? document.body);
+    await openLink("john/one");
+    expect(dialogs()).toEqual(["Screenshot"]);
+    await press("ArrowRight");
+    expect(document.querySelector<HTMLImageElement>(".lightbox img")?.alt).toBe("Screenshot 2 of 2");
+    await press("k", { metaKey: true });
+    expect(dialogs()).toEqual(["Screenshot"]);
+    await press("Escape");
+    expect(dialogs()).toEqual(["Install from GitHub"]);
+    await press("k", { metaKey: true });
+    expect(dialogs()).toEqual(["Install from GitHub"]);
+    await press("Escape");
+
+    await press("k", { metaKey: true });
+    await openLink("john/two");
+    expect(dialogs()).toEqual(["Find an app"]);
+    await press("Escape");
+    expect(dialogs()).toEqual(["Install from GitHub"]);
+    await press("Escape");
+
+    await click(button("Free up space…"));
+    await openLink("john/three");
+    expect(dialogs()).toEqual(["Free up space"]);
+    await press("Escape");
+    expect(dialogs()).toEqual(["Install from GitHub"]);
+  });
+
+  it("is shown over a menu, which keeps its keys until it's done", async () => {
+    await open("Notes");
+    await click(button("Share"));
+    await openLink("john/one");
+    expect(dialogs()).toEqual(["Share Notes", "Install from GitHub"]);
+    await press("Escape");
+    expect(dialogs()).toEqual(["Share Notes"]);
+    await press("Escape");
+    expect(dialogs()).toEqual([]);
+  });
+});
+
+it("leaves the rest of the window out of reach while a dialog is open", async () => {
+  await open("Notes");
+  const app = document.querySelector(".app");
+  expect(app?.hasAttribute("inert")).toBe(false);
+  await click(button("Uninstall…"));
+  expect(app?.hasAttribute("inert")).toBe(true);
+  expect(app?.querySelector("[aria-modal]")).toBeNull();
+  await press("Escape");
+  expect(app?.hasAttribute("inert")).toBe(false);
 });

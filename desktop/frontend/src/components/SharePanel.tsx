@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useKeyLayer } from "../dialog";
 import type { ExportOutcome, LibraryApp } from "../library/types";
 import { formatSize } from "../library/view";
 import type { AppPageActions } from "./AppPage";
@@ -22,11 +23,7 @@ export function SharePanel({ app, actions, onClose }: { app: LibraryApp; actions
     void actions.onExport(app).then(setExported);
   };
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => event.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  useKeyLayer((event) => event.key === "Escape" && onClose());
 
   return (
     <div className="share__panel" role="dialog" aria-label={`Share ${app.name}`}>

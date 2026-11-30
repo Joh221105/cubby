@@ -334,8 +334,12 @@ export function sampleClient(now: number): LibraryClient {
       return { kind: "exported", path: `/Users/john/Downloads/${name}`, size: 182_000, large: false };
     },
     showFile: async () => undefined,
-    onOpen: () => () => undefined,
-    takeOpenRequest: async () => null,
+    // `cubbyOpen("john/app")` in the browser's console stands in for a cubby:// link.
+    onOpen(listener) {
+      const w = window as Window & { cubbyOpen?: (target: string) => void };
+      w.cubbyOpen = (target) => listener({ kind: "github", target });
+      return () => delete w.cubbyOpen;
+    },
   };
 }
 
@@ -531,6 +535,7 @@ export function sampleLibrary(now: number): Library {
         runtime: "static",
         collections: ["Games", "Tools"],
         source: { kind: "file", label: "pixel-paint-1.0.0.cubby" },
+        screenshotUrls: ["/cubby.svg", "/cubby.svg?2"],
       }),
       app({
         id: "dev.john.habits",

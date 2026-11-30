@@ -59,7 +59,7 @@ export interface ExportResult {
  */
 export interface OpenRequest {
     /**
-     * "github" or "file"
+     * openGitHub or openFile
      */
     "kind": string;
 

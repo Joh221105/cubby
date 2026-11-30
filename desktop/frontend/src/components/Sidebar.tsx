@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useKeyLayer } from "../dialog";
 import type { GitHubAccount, LibraryApp } from "../library/types";
 import { incomingBadges, type SidebarGroup } from "../library/view";
 import { AppArt } from "./AppArt";
@@ -149,17 +150,13 @@ function AddMenu({
     if (!open) {
       return;
     }
-    const close = (event: MouseEvent | KeyboardEvent) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !menu.current?.contains(event.target as Node)) {
+    const close = (event: MouseEvent) => {
+      if (!menu.current?.contains(event.target as Node)) {
         setOpen(false);
       }
     };
     window.addEventListener("mousedown", close);
-    window.addEventListener("keydown", close);
-    return () => {
-      window.removeEventListener("mousedown", close);
-      window.removeEventListener("keydown", close);
-    };
+    return () => window.removeEventListener("mousedown", close);
   }, [open]);
 
   const choose = (action: () => void) => {
@@ -171,6 +168,7 @@ function AddMenu({
     <div className="add-menu" ref={menu}>
       {open && (
         <div className="add-menu__list" role="menu">
+          <EscapeCloses onClose={() => setOpen(false)} />
           <button type="button" role="menuitem" onClick={() => choose(onAddFolder)}>
             From a folder…
             <span>An app on this computer</span>
@@ -190,6 +188,12 @@ function AddMenu({
       </button>
     </div>
   );
+}
+
+/** Closes the menu it's in with Escape, while it's open. */
+function EscapeCloses({ onClose }: { onClose: () => void }) {
+  useKeyLayer((event) => event.key === "Escape" && onClose());
+  return null;
 }
 
 function GitHubMark() {

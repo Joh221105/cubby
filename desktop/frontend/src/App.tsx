@@ -5,11 +5,12 @@ import { FreeUpSpaceDialog } from "./components/FreeUpSpaceDialog";
 import { Home } from "./components/Home";
 import { InstallDialog, type InstallStart } from "./components/InstallDialog";
 import { Modal } from "./components/Modal";
+import { Lightbox } from "./components/Lightbox";
 import { NoticeBanner, type Notice } from "./components/NoticeBanner";
 import { Sidebar } from "./components/Sidebar";
 import { SignInPanel } from "./components/SignInPanel";
 import { UninstallDialog } from "./components/UninstallDialog";
-import type { AddAppOutcome, GitHubAccount, LibraryApp, OpenRequest, Uninstalled } from "./library/types";
+import type { AddAppOutcome, GitHubAccount, LibraryApp, Uninstalled } from "./library/types";
 import { errorMessage, useLibrary, type LoadState } from "./library/useLibrary";
 import { addedMessage, plural, sidebarGroups, uninstalledMessage, usedMessage } from "./library/view";
 import { useNow } from "./useNow";
@@ -24,11 +25,16 @@ export default function App() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [account, setAccount] = useState<GitHubAccount | null>(null);
-  const [install, setInstall] = useState<InstallStart | null>(null);
+  // Installs to review, oldest first. A link can be opened at any time, so
+  // one waits for whatever dialog is open to close.
+  const [installs, setInstalls] = useState<{ key: string; start: InstallStart }[]>([]);
   const [signingIn, setSigningIn] = useState(false);
   const [uninstalling, setUninstalling] = useState<LibraryApp | null>(null);
   const [freeingSpace, setFreeingSpace] = useState(false);
-  const dialogOpen = Boolean(install ?? uninstalling) || signingIn || freeingSpace;
+  const [viewing, setViewing] = useState<{ urls: string[]; index: number } | null>(null);
+  const otherDialog = Boolean(uninstalling ?? viewing) || signingIn || freeingSpace || paletteOpen;
+  const install = otherDialog ? undefined : installs[0];
+  const dialogOpen = otherDialog || Boolean(install);
   const now = useNow();
   const main = useRef<HTMLElement>(null);
 
@@ -42,7 +48,7 @@ export default function App() {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
-        setPaletteOpen((open) => !open && !dialogOpen);
+        setPaletteOpen((open) => !open && !dialogOpen); // closes it if it's the one that's open
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -86,23 +92,25 @@ export default function App() {
     void client?.account().then(setAccount).catch(() => undefined); // the sidebar just won't show the account
   }, [client]);
 
+  const queueInstall = useCallback((start: InstallStart) => {
+    setInstalls((queue) => [...queue, { key: crypto.randomUUID(), start }]);
+  }, []);
+
   // cubby:// links and .cubby files, including one Cubby was opened with.
-  useEffect(() => {
-    if (!client) {
-      return;
-    }
-    const open = (r: OpenRequest) =>
-      setInstall(r.kind === "file" ? { kind: "file", path: r.target } : { kind: "ref", ref: r.target });
-    void client.takeOpenRequest().then((r) => r && open(r));
-    return client.onOpen(open);
-  }, [client]);
+  useEffect(
+    () =>
+      client?.onOpen((r) => queueInstall(r.kind === "file" ? { kind: "file", path: r.target } : { kind: "ref", ref: r.target })),
+    [client, queueInstall],
+  );
+
+  const closeInstall = (key: string) => setInstalls((queue) => queue.filter((i) => i.key !== key));
 
   const openAppFile = () =>
     client &&
     void attempt("Couldn't open the file", async () => {
       const path = await client.chooseAppFile();
       if (path) {
-        setInstall({ kind: "file", path });
+        queueInstall({ kind: "file", path });
       }
     });
 
@@ -137,9 +145,9 @@ export default function App() {
       setAccount(await client.account());
     });
 
-  const uninstalled = (result: Uninstalled) => {
+  const uninstalled = (id: string, result: Uninstalled) => {
     setUninstalling(null);
-    setSelectedId(null);
+    setSelectedId((selected) => (selected === id ? null : selected));
     setNotice(
       result.warning
         ? { kind: "error", title: `Uninstalled ${result.name}`, message: result.warning }
@@ -156,7 +164,8 @@ export default function App() {
     onRemoveFromCollection: (app, id) =>
       void attempt(`Couldn't change ${app.name}'s collections`, () => client.removeFromCollection(app.id, id)),
     onOpenExternal: (url) => void attempt("Couldn't open the link", () => client.openExternal(url)),
-    onReviewUpdate: (app) => setInstall({ kind: "update", appId: app.id, name: app.name }),
+    onViewScreenshot: (app, index) => setViewing({ urls: app.screenshotUrls, index }),
+    onReviewUpdate: (app) => queueInstall({ kind: "update", appId: app.id, name: app.name }),
     onCheckForUpdates: () => void attempt("Couldn't check for updates", () => client.checkForUpdates()),
     onCopy: client.copyText,
     onUseVersion: (app, version) =>
@@ -185,60 +194,65 @@ export default function App() {
   } : undefined;
 
   return (
-    <div className="app">
-      <Sidebar
-        groups={groups}
-        selectedId={selected ? selected.id : null}
-        onSelect={setSelectedId}
-        onHome={() => setSelectedId(null)}
-        onAddFolder={addApp}
-        onAddFromGitHub={() => setInstall({ kind: "ref", ref: "" })}
-        onOpenAppFile={openAppFile}
-        account={account}
-        onSignIn={() => setSigningIn(true)}
-        onSignOut={signOut}
-      />
+    <>
+      <div className="app" inert={dialogOpen}>
+        <Sidebar
+          groups={groups}
+          selectedId={selected ? selected.id : null}
+          onSelect={setSelectedId}
+          onHome={() => setSelectedId(null)}
+          onAddFolder={addApp}
+          onAddFromGitHub={() => queueInstall({ kind: "ref", ref: "" })}
+          onOpenAppFile={openAppFile}
+          account={account}
+          onSignIn={() => setSigningIn(true)}
+          onSignOut={signOut}
+        />
 
-      {/* Wails delivers folders dropped on this element to the Go side. */}
-      <main className="main" ref={main} tabIndex={-1} data-file-drop-target>
-        <div className="main__drag" aria-hidden="true" />
-        {notice && <NoticeBanner notice={notice} onDismiss={() => setNotice(null)} />}
-        {library &&
-          (selected && pageActions ? (
-            <AppPage key={selected.id} app={selected} collections={collections} now={now} actions={pageActions} />
-          ) : (
-            <Home apps={apps} onOpen={(app) => setSelectedId(app.id)} onPlay={play} onAddApp={addApp}
-              onAddFromGitHub={() => setInstall({ kind: "ref", ref: "" })} />
-          ))}
-        <div className="drop-hint" aria-hidden="true">
-          Drop an app folder to add it
-        </div>
-      </main>
+        {/* Wails delivers folders dropped on this element to the Go side. */}
+        <main className="main" ref={main} tabIndex={-1} data-file-drop-target>
+          <div className="main__drag" aria-hidden="true" />
+          {notice && <NoticeBanner notice={notice} onDismiss={() => setNotice(null)} />}
+          {library &&
+            (selected && pageActions ? (
+              <AppPage key={selected.id} app={selected} collections={collections} now={now} actions={pageActions} />
+            ) : (
+              <Home apps={apps} onOpen={(app) => setSelectedId(app.id)} onPlay={play} onAddApp={addApp}
+                onAddFromGitHub={() => queueInstall({ kind: "ref", ref: "" })} />
+            ))}
+          <div className="drop-hint" aria-hidden="true">
+            Drop an app folder to add it
+          </div>
+        </main>
 
-      <footer className="statusbar">
-        <StatusLine state={state} />
-        {client && library && (
-          <button type="button" className="statusbar__button" onClick={() => setFreeingSpace(true)}>
-            Free up space…
-          </button>
-        )}
-        <span className="statusbar__hint">
-          <kbd>⌘K</kbd> find an app
-        </span>
-      </footer>
+        <footer className="statusbar">
+          <StatusLine state={state} />
+          {client && library && (
+            <button type="button" className="statusbar__button" onClick={() => setFreeingSpace(true)}>
+              Free up space…
+            </button>
+          )}
+          <span className="statusbar__hint">
+            <kbd>⌘K</kbd> find an app
+          </span>
+        </footer>
+      </div>
 
       {client && install && (
         <InstallDialog
+          key={install.key}
           client={client}
-          start={install}
+          start={install.start}
           onAccountChange={setAccount}
           onDone={(outcome) => {
-            setInstall(null);
+            closeInstall(install.key);
             showOutcome(outcome);
           }}
-          onClose={() => setInstall(null)}
+          onClose={() => closeInstall(install.key)}
         />
       )}
+
+      {viewing && <Lightbox urls={viewing.urls} start={viewing.index} onClose={() => setViewing(null)} />}
 
       {client && signingIn && (
         <Modal title="Sign in to GitHub" onClose={() => setSigningIn(false)}>
@@ -257,7 +271,7 @@ export default function App() {
         <UninstallDialog
           app={uninstalling}
           uninstall={client.uninstall}
-          onDone={uninstalled}
+          onDone={(result) => uninstalled(uninstalling.id, result)}
           onClose={() => setUninstalling(null)}
         />
       )}
@@ -272,7 +286,7 @@ export default function App() {
           onClose={() => setPaletteOpen(false)}
         />
       )}
-    </div>
+    </>
   );
 }
 

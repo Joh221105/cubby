@@ -63,6 +63,38 @@ describe("Modal", () => {
     expect(focused()).toBe(button("First"));
   });
 
+  it("leaves the keys to one opened on top of it", async () => {
+    const under = vi.fn();
+    const over = vi.fn();
+    const pages = (
+      <main tabIndex={-1}>
+        <Modal title="Under" onClose={under}>
+          <button type="button">Below</button>
+        </Modal>
+        <Modal title="Over" onClose={over}>
+          <button type="button">Above</button>
+          <button type="button">Beside</button>
+        </Modal>
+      </main>
+    );
+    await render(pages);
+    act(() => button("Beside").focus());
+    await press("Tab");
+    expect(focused()).toBe(button("Above"));
+    await press("Escape");
+    expect([over.mock.calls.length, under.mock.calls.length]).toEqual([1, 0]);
+
+    await render(
+      <main tabIndex={-1}>
+        <Modal title="Under" onClose={under}>
+          <button type="button">Below</button>
+        </Modal>
+      </main>,
+    );
+    await press("Escape");
+    expect([over.mock.calls.length, under.mock.calls.length]).toEqual([1, 1]);
+  });
+
   it("closes with Escape or a click outside, unless it's busy", async () => {
     const onClose = vi.fn();
     const clickOutside = () =>

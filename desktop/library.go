@@ -40,7 +40,7 @@ type LibraryService struct {
 	mu      sync.Mutex
 	windows map[string]*appWindow // open app windows, by app ID
 	window  *application.WebviewWindow
-	opened  *OpenRequest // an install the UI hasn't picked up yet
+	opened  []OpenRequest // installs the UI hasn't picked up yet, oldest first
 }
 
 // appWindow is a viewer process showing one web app (see viewer.go).

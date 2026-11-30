@@ -192,8 +192,9 @@ export function Stop(id: string): $CancellablePromise<void> {
 }
 
 /**
- * TakeOpenRequest returns the install Cubby was asked to show before the UI
- * was ready for it, once. Requests that arrive later come as events too.
+ * TakeOpenRequest returns the next install Cubby was asked to show, once, or
+ * nil if there are no more. The UI takes them when it's ready, and whenever
+ * an event says there's another.
  */
 export function TakeOpenRequest(): $CancellablePromise<$models.OpenRequest | null> {
     return $Call.ByID(291988718);
