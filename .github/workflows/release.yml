@@ -23,12 +23,50 @@ env:
   GO_VERSION: "1.27.x" # keep in step with ci.yml
   NODE_VERSION: "24"
   # The Cubby GitHub App's client ID. It's public, so it's a repository
-  # variable rather than a secret. Without it, builds install only public apps.
+  # variable rather than a secret. Without it, builds install only public apps,
+  # so a tag build fails and a dry run warns.
   CUBBY_GITHUB_CLIENT_ID: ${{ vars.CUBBY_GITHUB_CLIENT_ID }}
 
 jobs:
+  # Everything that would stop the release later, checked before any build.
+  # Draft releases are only visible to a token that can write, so this job has
+  # one; it runs nothing from the repository.
+  preflight:
+    name: Preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Check the GitHub App client ID
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ -n "$CUBBY_GITHUB_CLIENT_ID" ]; then exit 0; fi
+          message="The repository variable CUBBY_GITHUB_CLIENT_ID is empty, so these builds couldn't sign in to GitHub or install private apps. Set it in Settings, under Secrets and variables, Actions, Variables."
+          if [ "$EVENT" = push ]; then
+            echo "::error::$message"
+            exit 1
+          fi
+          echo "::warning::$message"
+      - name: Check there is no release for this tag
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # Never touch a release that already exists: a person may have
+          # edited or published it.
+          existing="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
+          if printf '%s\n' "$existing" | grep -Fxq -- "$TAG"; then
+            echo "::error::There is already a release for $TAG. Delete it first to rebuild it."
+            exit 1
+          fi
+
   version:
     name: Version
+    needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -57,6 +95,7 @@ jobs:
 
   ci:
     name: CI
+    needs: version
     if: github.event_name == 'push'
     uses: ./.github/workflows/ci.yml
     permissions:
@@ -264,8 +303,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
           ATTESTED: ${{ needs.attest.result == 'success' }}
         run: |
-          # Never touch a release that already exists: a person may have
-          # edited or published it.
+          # Preflight checked this too, but re-running only this job skips that.
           existing="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
           if printf '%s\n' "$existing" | grep -Fxq -- "$TAG"; then
             echo "::error::There is already a release for $TAG. Delete it first to rebuild it."
