@@ -1933,3 +1933,7 @@ kbd {
 .statusbar__button + .statusbar__hint {
   margin-left: 0;
 }
+
+.cleanup__skipped {
+  color: var(--muted);
+}

@@ -115,12 +115,12 @@ describe("an app with an incoming version", () => {
     expect(button("Retry setup").disabled).toBe(false);
   });
 
-  it("can be retried, but not dismissed, while the app runs", async () => {
-    await show(sampleApp({ incoming: setupFailed, status: "running" }));
+  it("can be retried or dismissed while the app runs", async () => {
+    const actions = await show(sampleApp({ incoming: setupFailed, status: "running" }));
     expect(button("Stop").disabled).toBe(false);
     expect(button("Retry setup").disabled).toBe(false);
-    expect(button("Dismiss").disabled).toBe(true);
-    expect(describedBy(button("Dismiss"))).toBe("Stop Serve first to dismiss this.");
+    await click(button("Dismiss"));
+    expect(actions.onDismissIncoming).toHaveBeenCalled();
   });
 
   it("doesn't offer to retry a version that never worked while another is being set up", async () => {

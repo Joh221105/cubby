@@ -15,8 +15,8 @@ type Uninstalled struct {
 	Name string `json:"name"`
 	// Bytes is how much disk space it freed.
 	Bytes int64 `json:"bytes"`
-	// DataDir is the app's data folder if it was kept, or "" if it was
-	// deleted or the app had none. Installing the app again picks it up.
+	// DataDir is the app's data folder if it was kept, or "" if it wasn't
+	// (or is yet to be removed) or the app had none. Installing the app again picks it up.
 	DataDir string `json:"dataDir"`
 }
 
@@ -68,12 +68,12 @@ func (lib *Library) Uninstall(ctx context.Context, appID string, deleteData bool
 	for _, t := range targets {
 		result.Bytes += diskUse(lib.path(t))
 	}
+	if info, err := os.Stat(lib.layout.Data(appID)); err == nil && info.IsDir() && !deleteData {
+		result.DataDir = lib.layout.Data(appID)
+	}
 	if err := lib.removeUninstalled(ctx, store.Uninstall{AppID: appID, DeleteData: deleteData}); err != nil {
 		return result, fmt.Errorf("%s is uninstalled, but some of its files couldn't be removed; "+
 			"Cubby will try again the next time it starts: %w", a.Name, err)
-	}
-	if info, err := os.Stat(lib.layout.Data(appID)); err == nil && info.IsDir() {
-		result.DataDir = lib.layout.Data(appID)
 	}
 	return result, nil
 }

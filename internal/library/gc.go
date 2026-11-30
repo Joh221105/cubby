@@ -31,6 +31,8 @@ const (
 
 // Reclaimable is one thing freeing up space removes.
 type Reclaimable struct {
+	// ID tells Reclaim what to remove. It means nothing else.
+	ID   string `json:"id"`
 	Kind string `json:"kind"`
 	// Label describes it, such as "Serve 0.3.0" or "Node 20.18.1".
 	Label string `json:"label"`
@@ -50,9 +52,22 @@ type Cleanup struct {
 	Bytes int64         `json:"bytes"`
 }
 
+// Reclaimed is what Reclaim did.
+type Reclaimed struct {
+	Removed Cleanup `json:"removed"`
+	// Skipped are the IDs of what it left: what's in use again, or already
+	// gone, since the preview.
+	Skipped []string `json:"skipped"`
+}
+
 func (c *Cleanup) add(item Reclaimable) {
 	c.Items = append(c.Items, item)
 	c.Bytes += item.Bytes
+}
+
+// id is a Reclaimable's ID for the target.
+func (t target) id(kind string) string {
+	return kind + "/" + t.top + "/" + t.owner + "/" + t.leaf
 }
 
 // Reclaimable lists what FreeUpSpace would remove now, without removing it.
@@ -69,7 +84,36 @@ func (lib *Library) Reclaimable(ctx context.Context) (Cleanup, error) {
 // user asks for it. Whatever can't be removed is left out of the result and
 // reported in the error; the rest is still removed.
 func (lib *Library) FreeUpSpace(ctx context.Context) (Cleanup, error) {
-	done := Cleanup{Items: []Reclaimable{}}
+	done, err := lib.reclaimPlanned(ctx, func(Reclaimable) bool { return true })
+	return done.Removed, err
+}
+
+// Reclaim is FreeUpSpace for only what the user was shown: the items with the
+// given IDs, as Reclaimable listed them. What can be removed is worked out
+// afresh, and the IDs only pick from that, so nothing that has come into use
+// since is removed, nor anything that wasn't shown.
+func (lib *Library) Reclaim(ctx context.Context, previewed []string) (Reclaimed, error) {
+	wanted := make(map[string]bool, len(previewed))
+	for _, id := range previewed {
+		wanted[id] = true
+	}
+	done, err := lib.reclaimPlanned(ctx, func(item Reclaimable) bool {
+		pick := wanted[item.ID]
+		delete(wanted, item.ID)
+		return pick
+	})
+	for _, id := range previewed { // in the order they were shown
+		if wanted[id] {
+			done.Skipped = append(done.Skipped, id)
+			delete(wanted, id)
+		}
+	}
+	return done, err
+}
+
+// reclaimPlanned removes what's picked from what can be removed now.
+func (lib *Library) reclaimPlanned(ctx context.Context, pick func(Reclaimable) bool) (Reclaimed, error) {
+	done := Reclaimed{Removed: Cleanup{Items: []Reclaimable{}}, Skipped: []string{}}
 	if err := lib.writable(); err != nil {
 		return done, err
 	}
@@ -81,18 +125,24 @@ func (lib *Library) FreeUpSpace(ctx context.Context) (Cleanup, error) {
 	}
 	var errs []error
 	versionStayed := false
-	for _, item := range plan.Items {
+	for _, item := range plan.Items { // toolchains come last
+		picked := pick(item)
+		if !picked {
+			versionStayed = versionStayed || item.Kind == ReclaimVersion
+			continue
+		}
 		if item.Kind == ReclaimToolchain && versionStayed {
-			continue // the version that stayed may use it
+			done.Skipped = append(done.Skipped, item.ID) // the version that stayed may use it
+			continue
 		}
 		if err := lib.reclaim(ctx, item); err != nil {
 			errs = append(errs, fmt.Errorf("removing %s: %w", item.Label, err))
 			versionStayed = versionStayed || item.Kind == ReclaimVersion
 			continue
 		}
-		done.add(item)
+		done.Removed.add(item)
 	}
-	if len(done.Items) > 0 {
+	if len(done.Removed.Items) > 0 {
 		lib.notify()
 	}
 	return done, errors.Join(errs...)
@@ -197,6 +247,7 @@ func (lib *Library) planVersions(plan *Cleanup, a store.App, keep, drop []store.
 	for _, v := range drop {
 		item := Reclaimable{Kind: ReclaimVersion, Label: a.Name + " " + v.Version, AppID: a.ID, versionID: v.ID}
 		folder, _ := versionFolder(v) // sound, or split would have kept it
+		item.ID = fmt.Sprintf("version/%d/%s/%s", v.ID, a.ID, folder)
 		t := target{topApps, a.ID, folder}
 		if key := strings.ToLower(lib.path(t)); !taken[key] {
 			taken[key] = true
@@ -223,7 +274,7 @@ func (lib *Library) planLeftovers(plan *Cleanup, a store.App, versions []store.V
 		if claimed || !e.IsDir() || !t.valid() {
 			continue // not a version's, or not one Cubby knows the name of
 		}
-		plan.add(Reclaimable{Kind: ReclaimLeftover, Label: "leftovers of " + a.Name, AppID: a.ID, target: t, Path: path, Bytes: diskUse(path)})
+		plan.add(Reclaimable{ID: t.id(ReclaimLeftover), Kind: ReclaimLeftover, Label: "leftovers of " + a.Name, AppID: a.ID, target: t, Path: path, Bytes: diskUse(path)})
 	}
 }
 
@@ -238,8 +289,9 @@ func (lib *Library) planLogs(plan *Cleanup, a store.App) {
 			if err != nil || path == newest || !info.Mode().IsRegular() || time.Since(info.ModTime()) < logMaxAge {
 				continue
 			}
-			plan.add(Reclaimable{Kind: ReclaimLog, Label: a.Name + "'s " + kind + " log from " + info.ModTime().Format(time.DateOnly),
-				AppID: a.ID, target: target{topLogs, a.ID, filepath.Base(path)}, Path: path, Bytes: info.Size()})
+			t := target{topLogs, a.ID, filepath.Base(path)}
+			plan.add(Reclaimable{ID: t.id(ReclaimLog), Kind: ReclaimLog, Label: a.Name + "'s " + kind + " log from " + info.ModTime().Format(time.DateOnly),
+				AppID: a.ID, target: t, Path: path, Bytes: info.Size()})
 		}
 	}
 }
@@ -299,6 +351,6 @@ func (lib *Library) planTools(plan *Cleanup, folder, name string, used func(entr
 			continue
 		}
 		t := target{topToolchains, folder, e.Name()}
-		plan.add(Reclaimable{Kind: ReclaimToolchain, Label: name + " " + e.Name(), target: t, Path: lib.path(t), Bytes: diskUse(lib.path(t))})
+		plan.add(Reclaimable{ID: t.id(ReclaimToolchain), Kind: ReclaimToolchain, Label: name + " " + e.Name(), target: t, Path: lib.path(t), Bytes: diskUse(lib.path(t))})
 	}
 }

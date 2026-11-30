@@ -14,6 +14,7 @@ import {
   sortApps,
   statusLabels,
   uninstalledMessage,
+  uninstallWarning,
   usedMessage,
   versionsLocked,
 } from "./view";
@@ -188,5 +189,10 @@ describe("sizes", () => {
   it("are in what's said after uninstalling", () => {
     expect(uninstalledMessage({ name: "U", bytes: 2048, dataDir: "", warning: "" })).toBe("Uninstalled U and freed 2 KB.");
     expect(uninstalledMessage({ name: "U", bytes: 2048, dataDir: "/data/u", warning: "" })).toContain("still in /data/u.");
+    const partial = { name: "U", bytes: 2048, warning: "u is uninstalled, but a file is in use" };
+    expect(uninstallWarning({ ...partial, dataDir: "/data/u" })).toBe(
+      "U is uninstalled, but a file is in use. Its data was kept, in /data/u.",
+    );
+    expect(uninstallWarning({ ...partial, dataDir: "" })).toBe("U is uninstalled, but a file is in use.");
   });
 });

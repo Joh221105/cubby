@@ -120,7 +120,7 @@ describe("apps", () => {
 });
 
 describe("freeing up space", () => {
-  const item = { kind: "version", label: "Serve 0.3.0", path: "/apps/serve", bytes: 9, appId: "dev.john.serve" };
+  const item = { id: "version/1", kind: "version", label: "Serve 0.3.0", path: "/apps/serve", bytes: 9, appId: "dev.john.serve" };
 
   it("lists what would be removed", async () => {
     go.Reclaimable.mockResolvedValue({ items: [item], bytes: 9 });
@@ -129,9 +129,16 @@ describe("freeing up space", () => {
     expect(await client.reclaimable()).toEqual({ items: [], bytes: 0 });
   });
 
-  it("returns what was removed along with what went wrong", async () => {
-    go.FreeUpSpace.mockResolvedValue({ removed: { items: [item], bytes: 9 }, error: "another is in use" });
-    expect(await client.freeUpSpace()).toMatchObject({ removed: { items: [item], bytes: 9 }, error: "another is in use" });
+  it("removes only what's named, and returns what that did", async () => {
+    go.FreeUpSpace.mockResolvedValue({ cleanup: { removed: { items: [item], bytes: 9 }, skipped: ["log/2"] }, error: "another is in use" });
+    expect(await client.freeUpSpace(["version/1", "log/2", "log/3"])).toMatchObject({
+      removed: { items: [item], bytes: 9 },
+      skipped: ["log/2"],
+      error: "another is in use",
+    });
+    expect(go.FreeUpSpace.mock.calls).toEqual([[["version/1", "log/2", "log/3"]]]);
+    go.FreeUpSpace.mockResolvedValue({ cleanup: { removed: { items: null, bytes: 0 }, skipped: null }, error: "" });
+    expect(await client.freeUpSpace([])).toEqual({ removed: { items: [], bytes: 0 }, skipped: [], error: "" });
   });
 });
 

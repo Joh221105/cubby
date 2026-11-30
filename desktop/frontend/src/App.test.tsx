@@ -151,6 +151,17 @@ describe("uninstalling", () => {
     await wait(1000);
     expect(names()).not.toContain("Pixel Paint");
     expect(document.querySelector(".notice[role=alert]")?.textContent).toContain("some of its files couldn't be removed");
+    expect(document.querySelector(".notice[role=alert]")?.textContent).not.toContain("data was kept");
+  });
+
+  it("says the data was kept, and where, even if files stayed", async () => {
+    await open("Pixel Paint");
+    await click(button("Uninstall…"));
+    await click(button("Uninstall, keep data"));
+    await wait(1000);
+    expect(document.querySelector(".notice[role=alert]")?.textContent).toContain(
+      "paint.log is in use. Its data was kept, in ~/Library/Application Support/Cubby/data/dev.john.pixel.",
+    );
   });
 
   it("keeps an app it can't uninstall", async () => {
@@ -182,7 +193,8 @@ describe("freeing up space", () => {
     await wait(1000);
     await click(button("Free up 1.9 GB"));
     await wait(1000);
-    expect(text()).toContain("Removed 6 items and freed 1.5 GB.");
+    expect(text()).toContain("Removed 5 items and freed 1.1 GB.");
+    expect(text()).toContain("Left alone, as it's in use again or already gone: Serve 0.3.0.");
     expect(document.querySelector("[role=alert]")?.textContent).toBe("Removing Serve 0.2.0: another program has it open.");
     await click(button("Close"));
     expect(document.activeElement).toBe(button("Free up space…"));

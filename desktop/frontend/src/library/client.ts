@@ -46,14 +46,14 @@ export interface LibraryClient {
    * setting up. One whose setup failed is set up in the background first.
    */
   useVersion(id: string, versionId: number): Promise<void>;
-  /** Gives up on an incoming version whose setup failed; the app must not be running. */
+  /** Gives up on an incoming version whose setup failed; the app may be running. */
   dismissIncoming(id: string): Promise<void>;
   /** Removes an app, and what it saved too if deleteData is set. */
   uninstall(id: string, deleteData: boolean): Promise<Uninstalled>;
-  /** What freeUpSpace would remove. */
+  /** What no app needs. */
   reclaimable(): Promise<Cleanup>;
-  /** Removes what no app needs. */
-  freeUpSpace(): Promise<CleanupOutcome>;
+  /** Removes what the user was shown, by ID, if no app needs it still. */
+  freeUpSpace(previewed: string[]): Promise<CleanupOutcome>;
   /** Imports a folder app again from where it came from. */
   updateFromSource(id: string): Promise<AddAppOutcome>;
   setFavorite(id: string, favorite: boolean): Promise<void>;
@@ -161,9 +161,9 @@ const desktopClient: LibraryClient = {
     return { name: app.name, bytes: app.bytes, dataDir: app.dataDir, warning };
   },
   reclaimable: async () => cleanupFromGo(await LibraryService.Reclaimable()),
-  freeUpSpace: async () => {
-    const { removed, error } = await LibraryService.FreeUpSpace();
-    return { removed: cleanupFromGo(removed), error };
+  freeUpSpace: async (previewed) => {
+    const { cleanup, error } = await LibraryService.FreeUpSpace(previewed);
+    return { removed: cleanupFromGo(cleanup.removed), skipped: cleanup.skipped ?? [], error };
   },
   updateFromSource: async (id) => outcomeFromGo(await LibraryService.UpdateFromSource(id)),
   setFavorite: (id, favorite) => LibraryService.SetFavorite(id, favorite),

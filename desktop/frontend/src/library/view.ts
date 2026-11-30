@@ -245,6 +245,12 @@ export function uninstalledMessage(result: Uninstalled): string {
   return `Uninstalled ${result.name} and freed ${formatSize(result.bytes)}.${kept}`;
 }
 
+/** What to say about an uninstall that left files behind. */
+export function uninstallWarning(result: Uninstalled): string {
+  const kept = result.dataDir ? ` Its data was kept, in ${result.dataDir}.` : "";
+  return sentence(result.warning) + kept;
+}
+
 export function formatSize(bytes: number): string {
   if (bytes >= 1 << 30) {
     return `${(bytes / (1 << 30)).toFixed(1)} GB`;

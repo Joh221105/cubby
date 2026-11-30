@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"slices"
 
@@ -104,6 +105,43 @@ func (lib *Library) UseVersion(ctx context.Context, appID string, versionID int6
 	lib.mu.Lock()
 	delete(lib.updates, appID)
 	lib.mu.Unlock()
+	lib.notify()
+	return nil
+}
+
+// ClearIncoming gives up on an app's update whose setup failed. The app's
+// current version isn't touched, so it may be running, and the failed one
+// stays installed. If there's no update to clear, it does nothing; one that's
+// being set up is left to finish (ErrBusy).
+func (lib *Library) ClearIncoming(ctx context.Context, appID string) error {
+	if err := lib.writable(); err != nil {
+		return err
+	}
+	lib.changing.Lock()
+	defer lib.changing.Unlock()
+	// Setups only start with changing held. So if this one isn't running now,
+	// what's read next is how it ended, and stays so until this is done.
+	lib.mu.Lock()
+	settingUp := maps.Clone(lib.settingUp)
+	lib.mu.Unlock()
+	a, err := lib.store.App(ctx, appID)
+	if err != nil {
+		return err
+	}
+	incoming, err := lib.store.IncomingVersions(ctx)
+	if err != nil {
+		return err
+	}
+	v, updating := incoming[appID]
+	if !updating {
+		return nil
+	}
+	if settingUp[v.ID] || v.SetupStatus != store.SetupFailed {
+		return fmt.Errorf("%w (%s)", ErrBusy, a.Name)
+	}
+	if err := lib.store.SetCurrent(ctx, appID, a.Current.ID, a.Name); err != nil {
+		return err
+	}
 	lib.notify()
 	return nil
 }

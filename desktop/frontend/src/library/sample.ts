@@ -15,7 +15,8 @@ import { pressPlay } from "./view";
  * and Recipe Box's updates failed. Retrying one, or using its version, fails
  * again for Recipe Box and works otherwise. Notes' Update from folder starts
  * an update. Uninstalling Pixel Paint leaves a file behind, and Desktop Pet
- * can't be uninstalled. The first time space is freed up, one thing stays.
+ * can't be uninstalled. The first time space is freed up, two things
+ * stay: one that's open, and one that's in use again.
  */
 export function sampleClient(now: number): LibraryClient {
   let library = sampleLibrary(now);
@@ -103,7 +104,7 @@ export function sampleClient(now: number): LibraryClient {
     }
   };
   let reclaimable = sampleCleanup();
-  let stuck = true; // the first cleanup can't remove everything
+  let stuck = true; // the first cleanup leaves one thing that's open, and one that's in use again
   const reviews = new Map<string, Review>();
   const prepare = async (ref: string, update?: LibraryApp): Promise<ReviewOutcome> => {
     await delay(700);
@@ -170,8 +171,8 @@ export function sampleClient(now: number): LibraryClient {
       if (!app) {
         return;
       }
-      checkNotBusy(app);
-      makeCurrent(id, historyOf(app).find((v) => v.current)?.id ?? 0);
+      historyOf(app); // remembers the version that failed
+      updateApp(id, (a) => ({ ...a, incoming: undefined }));
     },
     async uninstall(id, deleteData) {
       await delay(SHORT);
@@ -200,14 +201,17 @@ export function sampleClient(now: number): LibraryClient {
       await delay(SHORT);
       return reclaimable;
     },
-    async freeUpSpace() {
+    async freeUpSpace(previewed) {
       await delay(SHORT);
-      const stay = stuck ? reclaimable.items.slice(0, 1) : [];
-      const removed = reclaimable.items.filter((item) => !stay.includes(item));
-      const error = stay.map((item) => `removing ${item.label}: another program has it open`).join("\n");
-      reclaimable = cleanupOf(stay);
+      const [first, second] = stuck ? reclaimable.items : [];
+      const removed = reclaimable.items.filter((item) => previewed.includes(item.id) && item !== first && item !== second);
+      reclaimable = cleanupOf(reclaimable.items.filter((item) => item !== second && !removed.includes(item)));
       stuck = false;
-      return { removed: cleanupOf(removed), error };
+      return {
+        removed: cleanupOf(removed),
+        skipped: second ? [second.id] : [],
+        error: first ? `removing ${first.label}: another program has it open` : "",
+      };
     },
     updateFromSource: async (id) => {
       const app = find(id);
@@ -427,13 +431,13 @@ function cleanupOf(items: Cleanup["items"]): Cleanup {
 
 function sampleCleanup(): Cleanup {
   return cleanupOf([
-    { kind: "version", label: "Serve 0.2.0", path: "", bytes: 412_000_000 },
-    { kind: "version", label: "Serve 0.3.0", path: "", bytes: 418_000_000 },
-    { kind: "version", label: "Dashboard 1.0.0", path: "", bytes: 936_000_000 },
-    { kind: "toolchain", label: "Node 20.18.1", path: "", bytes: 182_000_000 },
-    { kind: "toolchain", label: "Python cpython-3.11.9-macos-aarch64-none", path: "", bytes: 74_000_000 },
-    { kind: "log", label: "Recipe Box's launch log from 2026-09-14", path: "", bytes: 18_400 },
-    { kind: "leftover", label: "leftovers of Notes", path: "", bytes: 3_200_000 },
+    { id: "1", kind: "version", label: "Serve 0.2.0", path: "", bytes: 412_000_000 },
+    { id: "2", kind: "version", label: "Serve 0.3.0", path: "", bytes: 418_000_000 },
+    { id: "3", kind: "version", label: "Dashboard 1.0.0", path: "", bytes: 936_000_000 },
+    { id: "4", kind: "toolchain", label: "Node 20.18.1", path: "", bytes: 182_000_000 },
+    { id: "5", kind: "toolchain", label: "Python cpython-3.11.9-macos-aarch64-none", path: "", bytes: 74_000_000 },
+    { id: "6", kind: "log", label: "Recipe Box's launch log from 2026-09-14", path: "", bytes: 18_400 },
+    { id: "7", kind: "leftover", label: "leftovers of Notes", path: "", bytes: 3_200_000 },
   ]);
 }
 

@@ -167,6 +167,10 @@ export interface Incoming {
  * Reclaimable is one thing freeing up space removes.
  */
 export interface Reclaimable {
+    /**
+     * ID tells Reclaim what to remove. It means nothing else.
+     */
+    "id": string;
     "kind": string;
 
     /**
@@ -184,6 +188,19 @@ export interface Reclaimable {
      * AppID is the app a version, log, or leftover belongs to.
      */
     "appId"?: string;
+}
+
+/**
+ * Reclaimed is what Reclaim did.
+ */
+export interface Reclaimed {
+    "removed": Cleanup;
+
+    /**
+     * Skipped are the IDs of what it left: what's in use again, or already
+     * gone, since the preview.
+     */
+    "skipped": string[] | null;
 }
 
 /**
@@ -321,8 +338,8 @@ export interface Uninstalled {
     "bytes": number;
 
     /**
-     * DataDir is the app's data folder if it was kept, or "" if it was
-     * deleted or the app had none. Installing the app again picks it up.
+     * DataDir is the app's data folder if it was kept, or "" if it wasn't
+     * (or is yet to be removed) or the app had none. Installing the app again picks it up.
      */
     "dataDir": string;
 }

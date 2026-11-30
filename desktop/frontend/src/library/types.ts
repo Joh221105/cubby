@@ -76,13 +76,16 @@ export type ReclaimableKind = "version" | "toolchain" | "log" | "leftover";
 
 /** What freeing up space would remove, or has removed. */
 export interface Cleanup {
-  items: { kind: ReclaimableKind; label: string; path: string; bytes: number }[];
+  /** Each has an ID for freeUpSpace, which means nothing else. */
+  items: { id: string; kind: ReclaimableKind; label: string; path: string; bytes: number }[];
   bytes: number;
 }
 
-/** What freeing up space removed, and what it couldn't. */
+/** What freeing up space removed, and what it didn't. */
 export interface CleanupOutcome {
   removed: Cleanup;
+  /** IDs of what's in use again, or already gone, since it was previewed. */
+  skipped: string[];
   /** "" if everything was removed. */
   error: string;
 }

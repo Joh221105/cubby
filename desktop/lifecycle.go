@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/Joh221105/cubby/internal/library"
 )
@@ -29,22 +28,23 @@ func (s *LibraryService) Uninstall(ctx context.Context, appID string, deleteData
 	return result, nil
 }
 
-// CleanupResult reports what freeing up space removed. Like AddAppResult,
+// CleanupResult reports what freeing up space did. Like AddAppResult,
 // failures come back as Error: what was removed is reported either way.
 type CleanupResult struct {
-	Removed library.Cleanup `json:"removed"`
-	Error   string          `json:"error"`
+	Cleanup library.Reclaimed `json:"cleanup"`
+	Error   string            `json:"error"`
 }
 
-// Reclaimable lists what FreeUpSpace would remove, without removing it.
+// Reclaimable lists what can be removed to free up space.
 func (s *LibraryService) Reclaimable(ctx context.Context) (library.Cleanup, error) {
 	return s.lib.Reclaimable(ctx)
 }
 
-// FreeUpSpace removes what no app needs.
-func (s *LibraryService) FreeUpSpace(ctx context.Context) CleanupResult {
-	removed, err := s.lib.FreeUpSpace(ctx)
-	result := CleanupResult{Removed: removed}
+// FreeUpSpace removes what the user was shown: the items Reclaimable listed
+// with the given IDs, if they still can be.
+func (s *LibraryService) FreeUpSpace(ctx context.Context, previewed []string) CleanupResult {
+	cleanup, err := s.lib.Reclaim(ctx, previewed)
+	result := CleanupResult{Cleanup: cleanup}
 	if err != nil {
 		result.Error = err.Error()
 	}
@@ -54,14 +54,5 @@ func (s *LibraryService) FreeUpSpace(ctx context.Context) CleanupResult {
 // DismissIncoming gives up on an update whose setup failed. The app stays on
 // its current version, and the failed one stays in its versions list.
 func (s *LibraryService) DismissIncoming(ctx context.Context, appID string) error {
-	versions, err := s.lib.Versions(ctx, appID)
-	if err != nil {
-		return err
-	}
-	for _, v := range versions {
-		if v.Current {
-			return s.lib.UseVersion(ctx, appID, v.ID)
-		}
-	}
-	return fmt.Errorf("%s has no current version", appID)
+	return s.lib.ClearIncoming(ctx, appID)
 }

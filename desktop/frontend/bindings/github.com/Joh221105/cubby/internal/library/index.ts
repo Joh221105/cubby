@@ -14,6 +14,7 @@ export type {
     ImportResult,
     Incoming,
     Reclaimable,
+    Reclaimed,
     Review,
     Source,
     Uninstalled,

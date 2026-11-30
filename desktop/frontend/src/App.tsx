@@ -12,7 +12,7 @@ import { SignInPanel } from "./components/SignInPanel";
 import { UninstallDialog } from "./components/UninstallDialog";
 import type { AddAppOutcome, GitHubAccount, LibraryApp, Uninstalled } from "./library/types";
 import { errorMessage, useLibrary, type LoadState } from "./library/useLibrary";
-import { addedMessage, plural, sidebarGroups, uninstalledMessage, usedMessage } from "./library/view";
+import { addedMessage, plural, sidebarGroups, uninstalledMessage, uninstallWarning, usedMessage } from "./library/view";
 import { useNow } from "./useNow";
 
 /**
@@ -150,7 +150,7 @@ export default function App() {
     setSelectedId((selected) => (selected === id ? null : selected));
     setNotice(
       result.warning
-        ? { kind: "error", title: `Uninstalled ${result.name}`, message: result.warning }
+        ? { kind: "error", title: `Uninstalled ${result.name}`, message: uninstallWarning(result) }
         : { kind: "info", message: uninstalledMessage(result) },
     );
   };

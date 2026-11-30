@@ -65,6 +65,26 @@ func TestUninstallWarnsAboutFilesThatStay(t *testing.T) {
 	}
 }
 
+func TestAPartialUninstallSaysWhereTheDataIs(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs a folder its owner can't change")
+	}
+	s, root := startService(t)
+	importSite(t, s, "1.0.0")
+	data := filepath.Join(root, "data", siteID)
+	writeFiles(t, data, map[string]string{"notes.txt": "my notes"})
+	apps := filepath.Join(root, "apps")
+	if err := os.Chmod(apps, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(apps, 0o700) })
+
+	result, err := s.Uninstall(t.Context(), siteID, false)
+	if err != nil || result.Warning == "" || result.App.DataDir != data {
+		t.Errorf("Uninstall() = %+v, %v; want a warning, and the data's folder", result, err)
+	}
+}
+
 func TestFreeUpSpaceRemovesWhatItPreviews(t *testing.T) {
 	ctx := t.Context()
 	s, _ := startService(t)
@@ -76,12 +96,18 @@ func TestFreeUpSpaceRemovesWhatItPreviews(t *testing.T) {
 	if err != nil || len(plan.Items) != 1 || plan.Items[0].Label != "Site 1.0.0" || plan.Bytes == 0 {
 		t.Fatalf("Reclaimable() = %+v, %v; want version 1.0.0", plan, err)
 	}
-	result := s.FreeUpSpace(ctx)
-	if result.Error != "" || result.Removed.Bytes != plan.Bytes || len(result.Removed.Items) != 1 {
+	previewed := []string{plan.Items[0].ID}
+	importSite(t, s, "1.3.0") // makes 1.1.0 removable, but that wasn't shown
+
+	result := s.FreeUpSpace(ctx, previewed)
+	if result.Error != "" || result.Cleanup.Removed.Bytes != plan.Bytes || len(result.Cleanup.Removed.Items) != 1 || len(result.Cleanup.Skipped) != 0 {
 		t.Errorf("FreeUpSpace() = %+v, want what Reclaimable listed", result)
 	}
-	if plan, err := s.Reclaimable(ctx); err != nil || len(plan.Items) != 0 {
-		t.Errorf("Reclaimable() afterwards = %+v, %v; want nothing", plan, err)
+	if plan, err := s.Reclaimable(ctx); err != nil || len(plan.Items) != 1 || plan.Items[0].Label != "Site 1.1.0" {
+		t.Errorf("Reclaimable() afterwards = %+v, %v; want version 1.1.0", plan, err)
+	}
+	if result := s.FreeUpSpace(ctx, previewed); result.Error != "" || len(result.Cleanup.Removed.Items) != 0 || !slices.Equal(result.Cleanup.Skipped, previewed) {
+		t.Errorf("FreeUpSpace() again = %+v, want 1.0.0 skipped", result)
 	}
 }
 
@@ -100,8 +126,13 @@ func TestFreeUpSpaceReportsWhatStays(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(app, 0o700) })
 
-	result := s.FreeUpSpace(t.Context())
-	if !strings.Contains(result.Error, "removing Site 1.0.0") || len(result.Removed.Items) != 0 || result.Removed.Bytes != 0 {
+	plan, err := s.Reclaimable(t.Context())
+	if err != nil || len(plan.Items) != 1 {
+		t.Fatalf("Reclaimable() = %+v, %v; want version 1.0.0", plan, err)
+	}
+	result := s.FreeUpSpace(t.Context(), []string{plan.Items[0].ID})
+	removed := result.Cleanup.Removed
+	if !strings.Contains(result.Error, "removing Site 1.0.0") || len(removed.Items) != 0 || removed.Bytes != 0 {
 		t.Errorf("FreeUpSpace() = %+v, want 1.0.0 reported as staying", result)
 	}
 	if versions, err := s.Versions(t.Context(), siteID); err != nil || len(versions) != 3 {

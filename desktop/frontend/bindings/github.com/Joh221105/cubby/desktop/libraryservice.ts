@@ -85,10 +85,11 @@ export function Export(appID: string): $CancellablePromise<$models.ExportResult>
 }
 
 /**
- * FreeUpSpace removes what no app needs.
+ * FreeUpSpace removes what the user was shown: the items Reclaimable listed
+ * with the given IDs, if they still can be.
  */
-export function FreeUpSpace(): $CancellablePromise<$models.CleanupResult> {
-    return $Call.ByID(1875187089);
+export function FreeUpSpace(previewed: string[] | null): $CancellablePromise<$models.CleanupResult> {
+    return $Call.ByID(1875187089, previewed);
 }
 
 /**
@@ -136,7 +137,7 @@ export function Readme(appID: string): $CancellablePromise<string> {
 }
 
 /**
- * Reclaimable lists what FreeUpSpace would remove, without removing it.
+ * Reclaimable lists what can be removed to free up space.
  */
 export function Reclaimable(): $CancellablePromise<library$0.Cleanup> {
     return $Call.ByID(1728362973);

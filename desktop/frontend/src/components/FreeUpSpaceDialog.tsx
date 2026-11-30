@@ -17,7 +17,7 @@ type Step =
   | { kind: "failed"; message: string }
   | { kind: "preview"; plan: Cleanup }
   | { kind: "freeing"; plan: Cleanup }
-  | { kind: "done"; outcome: CleanupOutcome };
+  | { kind: "done"; outcome: CleanupOutcome; plan: Cleanup };
 
 /** Shows what no app needs anymore, and removes it once the user agrees. */
 export function FreeUpSpaceDialog({ client, onClose }: { client: LibraryClient; onClose: () => void }) {
@@ -37,8 +37,8 @@ export function FreeUpSpaceDialog({ client, onClose }: { client: LibraryClient; 
   const free = (plan: Cleanup) => {
     setStep({ kind: "freeing", plan });
     client
-      .freeUpSpace()
-      .then((outcome) => setStep({ kind: "done", outcome }))
+      .freeUpSpace(plan.items.map((item) => item.id))
+      .then((outcome) => setStep({ kind: "done", outcome, plan }))
       .catch((err: unknown) => setStep({ kind: "failed", message: errorMessage(err) }));
   };
 
@@ -83,6 +83,16 @@ export function FreeUpSpaceDialog({ client, onClose }: { client: LibraryClient; 
               ? `Removed ${plural(step.outcome.removed.items.length, "item")} and freed ${formatSize(step.outcome.removed.bytes)}.`
               : "Nothing was removed."}
           </p>
+          {step.outcome.skipped.length > 0 && (
+            <p className="cleanup__skipped">
+              Left alone, as it's in use again or already gone:{" "}
+              {step.plan.items
+                .filter((item) => step.outcome.skipped.includes(item.id))
+                .map((item) => item.label)
+                .join(", ")}
+              .
+            </p>
+          )}
           {step.outcome.error && <ErrorMessage message={step.outcome.error} />}
         </>
       )}

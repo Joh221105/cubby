@@ -146,6 +146,9 @@ func (s *LibraryService) importFolder(ctx context.Context, path string) AddAppRe
 // browser, if its manifest asks), including when it was already running.
 func (s *LibraryService) Launch(ctx context.Context, id string) error {
 	launched, err := s.lib.Launch(ctx, id)
+	if errors.Is(err, library.ErrStopped) {
+		return nil // which is what the user asked for
+	}
 	if err != nil {
 		return err
 	}

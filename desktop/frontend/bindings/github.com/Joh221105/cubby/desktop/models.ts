@@ -36,11 +36,11 @@ export interface AddAppResult {
 }
 
 /**
- * CleanupResult reports what freeing up space removed. Like AddAppResult,
+ * CleanupResult reports what freeing up space did. Like AddAppResult,
  * failures come back as Error: what was removed is reported either way.
  */
 export interface CleanupResult {
-    "removed": library$0.Cleanup;
+    "cleanup": library$0.Reclaimed;
     "error": string;
 }
 
