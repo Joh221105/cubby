@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { GitHubAccount } from "../library/types";
-import type { SidebarGroup } from "../library/view";
+import type { GitHubAccount, LibraryApp } from "../library/types";
+import { incomingBadges, type SidebarGroup } from "../library/view";
 import { AppArt } from "./AppArt";
 
 /** The left column: Home, then favorites and every app, then adding apps and the GitHub account. */
@@ -77,10 +77,7 @@ export function Sidebar({
                       >
                         <AppArt app={app} variant="icon" />
                         <span className="row__name">{app.name}</span>
-                        {app.status === "running" && <span className="row__state">Running</span>}
-                        {app.status !== "running" && app.update && (
-                          <span className="row__update" title="Update available" aria-label="Update available" />
-                        )}
+                        <RowState app={app} />
                       </button>
                     </li>
                   ))}
@@ -113,6 +110,25 @@ export function Sidebar({
         )}
       </div>
     </nav>
+  );
+}
+
+/** What's going on with an app, if anything. An update that failed shows even while the app runs. */
+function RowState({ app }: { app: LibraryApp }) {
+  const { incoming } = app;
+  const badge = incoming && incomingBadges[incoming.status];
+  const running = app.status === "running";
+  return (
+    <>
+      {running && <span className="row__state">Running</span>}
+      {badge && !running && <span className={`row__state row__state--${badge.kind}`}>{badge.label}</span>}
+      {badge && running && incoming.status === "setup-failed" && (
+        <span className="row__update row__update--failed" role="img" title={badge.label} aria-label={badge.label} />
+      )}
+      {!running && !badge && app.update && (
+        <span className="row__update" role="img" title="Update available" aria-label="Update available" />
+      )}
+    </>
   );
 }
 

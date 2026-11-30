@@ -1,4 +1,6 @@
 import type { Diagnostic } from "../library/types";
+import { sentence } from "../library/view";
+import { DiagnosticList } from "./DiagnosticList";
 
 export type Notice =
   | { kind: "info"; message: string }
@@ -12,20 +14,8 @@ export function NoticeBanner({ notice, onDismiss }: { notice: Notice; onDismiss:
         {notice.kind === "error" ? (
           <>
             <strong>{notice.title}</strong>
-            <p>{capitalize(notice.message)}.</p>
-            {notice.diagnostics && notice.diagnostics.length > 0 && (
-              <ul className="notice__diagnostics">
-                {notice.diagnostics.map((d, i) => (
-                  <li key={i} className={`diagnostic diagnostic--${d.severity}`}>
-                    <span className="diagnostic__where">
-                      {d.line > 0 ? `cubby.toml line ${d.line}` : "cubby.toml"}
-                    </span>
-                    <span>{d.message}</span>
-                    {d.fix && <span className="diagnostic__fix">Fix: {d.fix}</span>}
-                  </li>
-                ))}
-              </ul>
-            )}
+            <p>{sentence(notice.message)}</p>
+            {notice.diagnostics && <DiagnosticList diagnostics={notice.diagnostics} />}
           </>
         ) : (
           <p>{notice.message}</p>
@@ -36,8 +26,4 @@ export function NoticeBanner({ notice, onDismiss }: { notice: Notice; onDismiss:
       </button>
     </div>
   );
-}
-
-function capitalize(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1).replace(/\.$/, "");
 }

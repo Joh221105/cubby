@@ -1,0 +1,82 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { describe, expect, it, vi } from "vitest";
+import { button, click, find, press, render } from "../test/dom";
+import { Modal } from "./Modal";
+
+function Page({ open, busy, onClose, gone }: { open: boolean; busy?: boolean; onClose: () => void; gone?: boolean }) {
+  return (
+    <main tabIndex={-1}>
+      {!gone && <button type="button">Opener</button>}
+      {open && (
+        <Modal title="Remove it?" busy={busy} onClose={onClose}>
+          <button type="button">First</button>
+          <button type="button" data-autofocus>
+            Safe
+          </button>
+          <button type="button" disabled>
+            Off
+          </button>
+          <button type="button">Last</button>
+        </Modal>
+      )}
+    </main>
+  );
+}
+
+const focused = () => document.activeElement;
+
+describe("Modal", () => {
+  it("is a labeled modal dialog that takes focus and gives it back", async () => {
+    const onClose = vi.fn();
+    await render(<Page open={false} onClose={onClose} />);
+    act(() => button("Opener").focus());
+    await render(<Page open onClose={onClose} />);
+    expect(find("[role=dialog]", "Remove it?").getAttribute("aria-modal")).toBe("true");
+    expect(focused()).toBe(button("Safe"));
+
+    await render(<Page open={false} onClose={onClose} />);
+    expect(focused()).toBe(button("Opener"));
+  });
+
+  it("gives focus to the page if what opened it is gone", async () => {
+    const onClose = vi.fn();
+    await render(<Page open={false} onClose={onClose} />);
+    act(() => button("Opener").focus());
+    await render(<Page open onClose={onClose} />);
+    await render(<Page open={false} gone onClose={onClose} />);
+    expect(focused()?.tagName).toBe("MAIN");
+  });
+
+  it("keeps Tab inside, past buttons that are off", async () => {
+    await render(<Page open onClose={vi.fn()} />);
+    act(() => button("Last").focus());
+    expect(await press("Tab")).toBe(true);
+    expect(focused()).toBe(button("First"));
+    expect(await press("Tab", { shiftKey: true })).toBe(true);
+    expect(focused()).toBe(button("Last"));
+
+    act(() => button("Safe").focus());
+    expect(await press("Tab")).toBe(false); // the browser moves on as usual
+    act(() => button("Opener").focus());
+    await press("Tab");
+    expect(focused()).toBe(button("First"));
+  });
+
+  it("closes with Escape or a click outside, unless it's busy", async () => {
+    const onClose = vi.fn();
+    const clickOutside = () =>
+      act(async () => document.querySelector(".modal__backdrop")?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    await render(<Page open busy onClose={onClose} />);
+    await press("Escape");
+    await clickOutside();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await render(<Page open onClose={onClose} />);
+    await press("Escape");
+    await clickOutside();
+    expect(onClose).toHaveBeenCalledTimes(2);
+    await click(button("Safe"));
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+});

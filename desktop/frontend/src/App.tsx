@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppPage, type AppPageActions } from "./components/AppPage";
 import { CommandPalette } from "./components/CommandPalette";
-import { InstallDialog, Modal, SignInPanel, type InstallStart } from "./components/InstallDialog";
+import { FreeUpSpaceDialog } from "./components/FreeUpSpaceDialog";
 import { Home } from "./components/Home";
+import { InstallDialog, type InstallStart } from "./components/InstallDialog";
+import { Modal } from "./components/Modal";
 import { NoticeBanner, type Notice } from "./components/NoticeBanner";
 import { Sidebar } from "./components/Sidebar";
-import type { AddAppOutcome, GitHubAccount, LibraryApp, OpenRequest } from "./library/types";
+import { SignInPanel } from "./components/SignInPanel";
+import { UninstallDialog } from "./components/UninstallDialog";
+import type { AddAppOutcome, GitHubAccount, LibraryApp, OpenRequest, Uninstalled } from "./library/types";
 import { errorMessage, useLibrary, type LoadState } from "./library/useLibrary";
-import { sidebarGroups } from "./library/view";
+import { addedMessage, plural, sidebarGroups, uninstalledMessage, usedMessage } from "./library/view";
 import { useNow } from "./useNow";
 
 /**
@@ -22,6 +26,9 @@ export default function App() {
   const [account, setAccount] = useState<GitHubAccount | null>(null);
   const [install, setInstall] = useState<InstallStart | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [uninstalling, setUninstalling] = useState<LibraryApp | null>(null);
+  const [freeingSpace, setFreeingSpace] = useState(false);
+  const dialogOpen = Boolean(install ?? uninstalling) || signingIn || freeingSpace;
   const now = useNow();
   const main = useRef<HTMLElement>(null);
 
@@ -30,17 +37,17 @@ export default function App() {
     main.current?.scrollTo({ top: 0 });
   }, [selectedId]);
 
-  // ⌘K on macOS, Ctrl+K on Windows.
+  // ⌘K on macOS, Ctrl+K on Windows. A dialog comes first.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
-        setPaletteOpen((open) => !open);
+        setPaletteOpen((open) => !open && !dialogOpen);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [dialogOpen]);
 
   const library = state.kind === "ready" ? state.library : undefined;
   const apps = useMemo(() => library?.apps ?? [], [library]);
@@ -64,11 +71,11 @@ export default function App() {
       case "failed":
         setNotice({ kind: "error", title: "Couldn't add the app", message: outcome.message, diagnostics: outcome.diagnostics });
         return;
-      case "added":
+      case "added": {
+        const message = addedMessage(outcome.app, outcome.unchanged);
         setSelectedId(outcome.app.id);
-        setNotice(
-          outcome.unchanged ? { kind: "info", message: `${outcome.app.name} ${outcome.app.version} is already in your library.` } : null,
-        );
+        setNotice(message ? { kind: "info", message } : null);
+      }
     }
   }, []);
 
@@ -130,6 +137,16 @@ export default function App() {
       setAccount(await client.account());
     });
 
+  const uninstalled = (result: Uninstalled) => {
+    setUninstalling(null);
+    setSelectedId(null);
+    setNotice(
+      result.warning
+        ? { kind: "error", title: `Uninstalled ${result.name}`, message: result.warning }
+        : { kind: "info", message: uninstalledMessage(result) },
+    );
+  };
+
   const pageActions: AppPageActions | undefined = client ? {
     onPlay: play,
     onOpenLog: (app) => void attempt(`Couldn't open ${app.name}'s log`, () => client.openLog(app.id)),
@@ -145,12 +162,16 @@ export default function App() {
     onUseVersion: (app, version) =>
       void attempt(`Couldn't switch ${app.name} to ${version.version}`, async () => {
         await client.useVersion(app.id, version.id);
-        setNotice({ kind: "info", message: `${app.name} is on version ${version.version}. Its data is unchanged.` });
+        const message = usedMessage(app, version);
+        setNotice(message ? { kind: "info", message } : null);
       }),
+    onRetrySetup: (app) => void attempt(`Couldn't set up ${app.name}`, () => client.retrySetup(app.id)),
+    onDismissIncoming: (app) => void attempt("Couldn't dismiss the update", () => client.dismissIncoming(app.id)),
+    onUninstall: setUninstalling,
     onUpdateFromSource: (app) =>
       void attempt(`Couldn't update ${app.name}`, async () => {
         const outcome = await client.updateFromSource(app.id);
-        if (outcome.kind === "added" && outcome.unchanged) {
+        if (outcome.kind === "added" && outcome.unchanged && !outcome.app.incoming) {
           setNotice({ kind: "info", message: `${app.name} already matches its folder.` });
         } else {
           showOutcome(outcome);
@@ -179,7 +200,7 @@ export default function App() {
       />
 
       {/* Wails delivers folders dropped on this element to the Go side. */}
-      <main className="main" ref={main} data-file-drop-target>
+      <main className="main" ref={main} tabIndex={-1} data-file-drop-target>
         <div className="main__drag" aria-hidden="true" />
         {notice && <NoticeBanner notice={notice} onDismiss={() => setNotice(null)} />}
         {library &&
@@ -196,6 +217,11 @@ export default function App() {
 
       <footer className="statusbar">
         <StatusLine state={state} />
+        {client && library && (
+          <button type="button" className="statusbar__button" onClick={() => setFreeingSpace(true)}>
+            Free up space…
+          </button>
+        )}
         <span className="statusbar__hint">
           <kbd>⌘K</kbd> find an app
         </span>
@@ -227,6 +253,17 @@ export default function App() {
         </Modal>
       )}
 
+      {client && uninstalling && (
+        <UninstallDialog
+          app={uninstalling}
+          uninstall={client.uninstall}
+          onDone={uninstalled}
+          onClose={() => setUninstalling(null)}
+        />
+      )}
+
+      {client && freeingSpace && <FreeUpSpaceDialog client={client} onClose={() => setFreeingSpace(false)} />}
+
       {paletteOpen && (
         <CommandPalette
           apps={apps}
@@ -256,8 +293,4 @@ function StatusLine({ state }: { state: LoadState }) {
       );
     }
   }
-}
-
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }

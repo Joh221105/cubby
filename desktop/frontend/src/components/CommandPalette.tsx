@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type { LibraryApp } from "../library/types";
-import { recentApps, searchApps, statusLabels } from "../library/view";
+import { appBadges, recentApps, searchApps } from "../library/view";
 import { AppArt } from "./AppArt";
 
 /**
@@ -91,7 +91,9 @@ export function CommandPalette({
               <AppArt app={app} variant="icon" />
               <span className="palette__name">{app.name}</span>
               <span className="palette__summary">{app.summary}</span>
-              {app.status !== "ready" && <span className="palette__status">{statusLabels[app.status]}</span>}
+              {appBadges(app).map(
+                (badge) => badge.kind !== "update" && <span key={badge.kind} className="palette__status">{badge.label}</span>,
+              )}
             </li>
           ))}
           {results.length === 0 && (
