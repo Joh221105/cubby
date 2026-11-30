@@ -405,6 +405,58 @@ func TestWriteIndexDoesNotFollowLinks(t *testing.T) {
 	}
 }
 
+// Cubby can quit at any point while it writes the record, so there's never a
+// moment when part of one is in its place.
+func TestWriteIndexIsAllOrNothing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a file being read can't be replaced on Windows")
+	}
+	dir := t.TempDir()
+	var snap Snapshot
+	for i := range 500 {
+		snap.Files = append(snap.Files, File{Path: fmt.Sprintf("file%d", i), Kind: KindFile, SHA256: strings.Repeat("a", 64)})
+	}
+	snap.Hash = Digest(snap.Files)
+	if err := WriteIndex(dir, snap); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		for range 100 {
+			err = errors.Join(err, WriteIndex(dir, snap))
+		}
+		done <- err
+	}()
+	for {
+		if _, err := ReadIndex(dir); err != nil {
+			t.Fatalf("ReadIndex() during WriteIndex() = %v (and %v)", err, <-done)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+			if entries, err := os.ReadDir(filepath.Join(dir, ".cubby")); err != nil || len(entries) != 1 {
+				t.Errorf("left %v, %v; want only the record", entries, err)
+			}
+			return
+		default:
+		}
+	}
+}
+
+// Nothing is left behind, or lost, when the record can't be replaced.
+func TestWriteIndexThatFails(t *testing.T) {
+	dir := tree(t, map[string]string{".cubby/files.json/in the way": ""})
+	if err := WriteIndex(dir, Snapshot{Hash: Digest(nil), Files: []File{}}); err == nil {
+		t.Error("WriteIndex() over a folder with files in it succeeded")
+	}
+	if got := files(t, filepath.Join(dir, ".cubby")); len(got) != 1 {
+		t.Errorf(".cubby holds %v, want only what it did", got)
+	}
+}
+
 // The index of an app that brings its own .Cubby can't overwrite its files.
 func TestInstallingAnAppWithItsOwnCubbyFolder(t *testing.T) {
 	if runtime.GOOS == "windows" {

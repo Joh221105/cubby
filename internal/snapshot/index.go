@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +29,8 @@ func EncodeIndex(s Snapshot) ([]byte, error) {
 	return json.MarshalIndent(s, "", "  ")
 }
 
-// WriteIndex records s as the files of the installed copy in dir. It never
+// WriteIndex records s as the files of the installed copy in dir, replacing
+// any earlier record in one step, so a crash can't leave part of one. It never
 // writes through a link.
 func WriteIndex(dir string, s Snapshot) error {
 	data, err := EncodeIndex(s)
@@ -57,13 +59,22 @@ func WriteIndex(dir string, s Snapshot) error {
 	if err != nil {
 		return err
 	}
-	defer cubby.Close() //nolint:errcheck // nothing is written through it
-	// Writing to a link would write to whatever it points to, so anything
-	// already there is replaced.
-	if err := cubby.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	defer cubby.Close()                                             //nolint:errcheck // nothing is written through it
+	if info, err := cubby.Lstat(name); err == nil && info.IsDir() { // which a file can't be renamed over
+		if err := cubby.Remove(name); err != nil {
+			return err
+		}
 	}
-	return writeNew(cubby, name, data)
+	// Renaming replaces a link rather than what it points to. The name is new
+	// each time, as two processes may be recording the same copy.
+	temp := name + "." + rand.Text()
+	if err := writeNew(cubby, temp, data); err != nil {
+		return errors.Join(err, removeIfThere(cubby, temp))
+	}
+	if err := cubby.Rename(temp, name); err != nil {
+		return errors.Join(err, removeIfThere(cubby, temp))
+	}
+	return nil
 }
 
 func writeNew(root *os.Root, name string, data []byte) (err error) {
@@ -72,8 +83,17 @@ func writeNew(root *os.Root, name string, data []byte) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
-	_, err = f.Write(data)
-	return err
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	return f.Sync() // or the rename could reach the disk before the data
+}
+
+func removeIfThere(root *os.Root, name string) error {
+	if err := root.Remove(name); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // ReadIndex returns the files recorded for dir by WriteIndex, or an error
