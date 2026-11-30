@@ -111,6 +111,22 @@ set up again first.`,
 	}
 }
 
+// setupFailed reports whether the setup of an app, or of its update, failed.
+func setupFailed(app library.App) bool {
+	if app.Incoming != nil {
+		return app.Incoming.Status == library.StatusSetupFailed
+	}
+	return app.Status == library.StatusSetupFailed
+}
+
+// retrySetup tries a failed setup again when there's nothing newer to get.
+func retrySetup(cmd *cobra.Command, lib *library.Library, app library.App) error {
+	if err := lib.RetrySetup(cmd.Context(), app.ID); err != nil {
+		return err
+	}
+	return waitForSetup(cmd, lib, app.ID)
+}
+
 // rollbackTarget is the version a rollback switches to: the one named, or
 // the one before the current version.
 func rollbackTarget(cmd *cobra.Command, lib *library.Library, args []string) (library.VersionInfo, error) {
@@ -145,7 +161,8 @@ func newUpdateCmd() *cobra.Command {
 		Long: `Update imports an app again from the folder it came from, or, for apps from
 GitHub, shows what the newest commit will run and asks before installing it.
 The previous version is kept, so cubby rollback can undo it; if the update needs
-setup and that fails, the app stays on the version it had.`,
+setup and that fails, the app stays on the version it had. Updating again then
+tries again, with whatever is newest.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withLibrary(cmd, func(lib *library.Library) error {
@@ -155,11 +172,15 @@ setup and that fails, the app stays on the version it had.`,
 				if err != nil {
 					return err
 				}
-				if app.Source.Kind == "github" {
+				switch app.Source.Kind {
+				case "github":
 					session := github.DefaultSession()
 					lib.UseGitHub(github.NewClient(session), session.SignedIn)
 					review, _, err := lib.PrepareUpdate(ctx, app.ID)
 					if errors.Is(err, library.ErrUpToDate) {
+						if setupFailed(app) {
+							return retrySetup(cmd, lib, app)
+						}
 						_, err = fmt.Fprintf(out, "%s is up to date\n", app.Name)
 						return err
 					}
@@ -167,6 +188,10 @@ setup and that fails, the app stays on the version it had.`,
 						return err
 					}
 					return installReviewed(cmd, lib, review, yes)
+				case "file":
+					if setupFailed(app) {
+						return retrySetup(cmd, lib, app)
+					}
 				}
 
 				result, err := lib.UpdateFromSource(ctx, app.ID)
