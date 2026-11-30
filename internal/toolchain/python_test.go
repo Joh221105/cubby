@@ -98,6 +98,7 @@ func fakeUV(t *testing.T, m *Manager) func() []string {
 	}
 	log := filepath.Join(t.TempDir(), "uv.log")
 	t.Setenv(fakeUVEnv, log)
+	t.Setenv("GORACE", "atexit_sleep_ms=0") // or each fake uv takes a second to exit under -race
 	return func() []string {
 		data, _ := os.ReadFile(log) // not run yet is fine
 		return strings.Split(strings.TrimSpace(string(data)), "\n")
