@@ -179,6 +179,8 @@ func TestEndReason(t *testing.T) {
 		{"crash", &instance{}, errors.New("exit status 1"), store.EndCrashed},
 		{"stop", &instance{stopping: true}, errors.New("signal: terminated"), store.EndStopped},
 		{"never ready", &instance{failed: true}, nil, store.EndCrashed},
+		{"quit before ready", &instance{starting: true}, nil, store.EndCrashed},
+		{"stop before ready", &instance{starting: true, stopping: true}, nil, store.EndStopped},
 		{"never ready, then stop", &instance{failed: true, stopping: true}, nil, store.EndCrashed},
 	} {
 		if got := tt.inst.endReason(tt.exitErr); got != tt.want {

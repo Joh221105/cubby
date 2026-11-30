@@ -3,9 +3,15 @@ package library
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Joh221105/cubby/internal/store"
 )
 
 // fakeRunner is a runner that ends when the test says.
@@ -22,6 +28,65 @@ func (r *fakeRunner) Stop() error {
 }
 func (r *fakeRunner) Done() <-chan struct{} { return r.done }
 func (r *fakeRunner) Err() error            { return nil }
+
+// A launch whose caller gives up just as the app starts is still recorded, so
+// the app doesn't run, or its session stay open, unseen.
+func TestLaunchIsRecordedWhenItsCallerGivesUp(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	lib, _ := openLibrary(t)
+	const id = textbookID
+	importTextbook(t, lib, "1.0.0")
+	a, err := lib.store.App(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := newFakeRunner()
+	inst := &instance{runner: runner, versionID: a.Current.ID, cleanup: func() {}, stderr: newTailLines(1)}
+	cancel()
+	if err := lib.startSession(ctx, id, inst); err != nil {
+		t.Fatalf("startSession() = %v", err)
+	}
+	if inst.sessionID == 0 || inst.runner == nil {
+		t.Errorf("session %d, runner %v; want a recorded launch that's still running", inst.sessionID, inst.runner)
+	}
+	lib.recordEnd(inst, store.EndStopped, nil)
+	assertNoOpenSessions(t, lib)
+}
+
+// Callers that give up at any point leave no app running or session open.
+func TestLaunchesGivenUpOnLeaveNothingOpen(t *testing.T) {
+	lib, _ := openLibrary(t)
+	const id = textbookID
+	importTextbook(t, lib, "1.0.0")
+	for range 150 {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(rand.IntN(3000))*time.Microsecond)
+		_, _ = lib.Launch(ctx, id) // either way
+		cancel()
+		if err := lib.Stop(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eventually(t, func() bool { return !lib.IsRunning(id) }, "the last launch to end")
+	lib.watchers.Wait()
+	assertNoOpenSessions(t, lib)
+}
+
+// An answer that comes after the app has exited is someone else's.
+func TestReadyNeedsTheAppToBeRunning(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	runner := newFakeRunner()
+	inst := &instance{runner: runner, readyURL: srv.URL, readyTimeout: time.Minute, logPath: "launch.log"}
+	if err := waitReady(context.Background(), inst); err != nil {
+		t.Errorf("waitReady() = %v while the app runs", err)
+	}
+	if err := runner.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitReady(context.Background(), inst); err == nil || !strings.Contains(err.Error(), "exited before it was ready") {
+		t.Errorf("waitReady() = %v after the app exited, want that it exited", err)
+	}
+}
 
 // Play right after Stop starts the app again, rather than handing back the
 // one that's ending.
@@ -81,5 +146,47 @@ func TestClaimWaitsOutAnEndingInstance(t *testing.T) {
 			}
 			unregister(inst) // it never ran
 		})
+	}
+}
+
+// A web app that quits before it answers never got ready, however it quit.
+func TestQuittingBeforeReadyIsACrash(t *testing.T) {
+	t.Setenv("GORACE", "atexit_sleep_ms=0") // or the app takes a second to quit under -race
+	ctx := context.Background()
+	lib, _ := openLibrary(t)
+	if _, err := lib.Import(ctx, helperApp(t, "server", `env = { GAME_MODE = "quit" }`, "")); err != nil {
+		t.Fatal(err)
+	}
+	for range 10 { // Launch and watch race to notice the exit
+		if _, err := lib.Launch(ctx, "dev.john.game"); err == nil {
+			t.Fatal("Launch() succeeded")
+		}
+		if exit := waitForExit(t, lib, "dev.john.game"); exit.Reason != store.EndCrashed {
+			t.Errorf("last exit = %+v, want a crash", exit)
+		}
+	}
+}
+
+// Giving up on a launch ends the app, but that isn't the app crashing.
+func TestGivingUpOnAStartingAppIsNotACrash(t *testing.T) {
+	lib, _ := openLibrary(t)
+	// A web server that never listens.
+	if _, err := lib.Import(context.Background(), helperApp(t, "server", `env = { GAME_MODE = "native" }`, "")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := lib.Launch(ctx, "dev.john.game"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Launch() error = %v, want the deadline", err)
+	}
+	if exit := waitForExit(t, lib, "dev.john.game"); exit.Reason != store.EndStopped {
+		t.Errorf("last exit = %+v, want a stop", exit)
+	}
+}
+
+func assertNoOpenSessions(t *testing.T, lib *Library) {
+	t.Helper()
+	if open, err := lib.store.OpenSessions(context.Background()); err != nil || len(open) != 0 {
+		t.Errorf("open sessions = %+v, %v; want none", open, err)
 	}
 }

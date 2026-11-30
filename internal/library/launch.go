@@ -112,6 +112,8 @@ func (i *instance) endReason(exitErr error) store.EndReason {
 		return store.EndCrashed
 	case i.stopping:
 		return store.EndStopped
+	case i.starting: // a web app that never answered
+		return store.EndCrashed
 	case exitErr != nil:
 		return store.EndCrashed
 	default:
@@ -137,10 +139,12 @@ func (lib *Library) Launch(ctx context.Context, id string) (Launched, error) {
 
 	if err := waitReady(ctx, inst); err != nil {
 		lib.mu.Lock()
-		// Stopping an app that's still starting is what ended it.
-		if inst.stopping {
+		switch {
+		case inst.stopping: // Stop is what ended it
 			err = ErrStopped
-		} else {
+		case ctx.Err() != nil && errors.Is(err, ctx.Err()): // the caller gave up on it
+			inst.stopping = true
+		default:
 			inst.failed = true
 		}
 		lib.mu.Unlock()
@@ -277,10 +281,12 @@ func (lib *Library) prepareLaunch(ctx context.Context, id string, inst *instance
 }
 
 // startSession records the launch of inst, which has started. If it can't be
-// recorded, inst is stopped.
+// recorded, inst is stopped. The caller giving up on the launch doesn't
+// matter by now: abandoning the insert partway could leave a session that
+// never ends.
 func (lib *Library) startSession(ctx context.Context, id string, inst *instance) error {
 	var err error
-	inst.sessionID, err = lib.store.StartSession(ctx, store.Session{
+	inst.sessionID, err = lib.store.StartSession(context.WithoutCancel(ctx), store.Session{
 		AppID: id, VersionID: inst.versionID, PID: inst.pid, Port: inst.port, StartedAt: time.Now(),
 		ProcessStartedAt: inst.processStarted, LogPath: inst.logPath,
 	})
@@ -386,7 +392,11 @@ func (lib *Library) launchToolchains(ctx context.Context, m *manifest.Manifest) 
 }
 
 // waitReady polls a web server until it answers at all (any HTTP status
-// means it's up), it exits, or its ready timeout passes.
+// means it's up), it exits, or its ready timeout passes. An answer once it has
+// exited is another program's. While it's running, though, waitReady can't
+// tell: a program that takes the port after claimPort found it free passes for
+// an app that doesn't notice. Which process is listening wouldn't tell either,
+// since an app's server can rightly run outside its group, such as in Docker.
 func waitReady(ctx context.Context, inst *instance) error {
 	client := &http.Client{Timeout: 2 * time.Second}
 	deadline := time.NewTimer(inst.readyTimeout)
@@ -398,12 +408,21 @@ func waitReady(ctx context.Context, inst *instance) error {
 		if err != nil {
 			return err
 		}
+		answered := false
 		if resp, err := client.Do(req); err == nil {
-			return resp.Body.Close()
+			_ = resp.Body.Close() // only whether it answers matters
+			answered = true
 		}
 		select {
 		case <-inst.Done():
 			return fmt.Errorf("it exited before it was ready; its log is at %s", inst.logPath)
+		default:
+		}
+		if answered {
+			return nil
+		}
+		select {
+		case <-inst.Done(): // reported above
 		case <-deadline.C:
 			return fmt.Errorf("it didn't answer at %s within %s. If it ignores $CUBBY_PORT, pass the port with "+
 				"[launch].env or set a fixed `port`. Its log is at %s", inst.readyURL, inst.readyTimeout, inst.logPath)
