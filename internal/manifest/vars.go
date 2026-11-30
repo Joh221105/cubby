@@ -41,6 +41,46 @@ func (v *validator) checkVars(key, s string) {
 	}
 }
 
+// checkCommand checks a command that Cubby runs through the shell.
+func (v *validator) checkCommand(key, command string) {
+	v.checkVars(key, command)
+	if hasUnquoted(command, "CUBBY_DATA_DIR") {
+		v.warn(key, fmt.Sprintf("`%s` uses $CUBBY_DATA_DIR without quotes, but its path can contain spaces "+
+			`(on macOS it's in "Application Support"), which split it into separate words`, key),
+			`put it in double quotes, which work on macOS and Windows, e.g. run = 'app --data "$CUBBY_DATA_DIR/app.db"'`)
+	}
+}
+
+// hasUnquoted reports whether command refers to a variable outside quotes.
+// Cubby fills variables in as plain text, so the shell splits such a value at
+// its spaces.
+func hasUnquoted(command, name string) bool {
+	for _, ref := range varRef.FindAllStringSubmatchIndex(command, -1) {
+		if command[ref[2]:ref[3]] == name && !endsInQuotes(command[:ref[0]]) {
+			return true
+		}
+	}
+	return false
+}
+
+// endsInQuotes reports whether s leaves a quote open. It reads quotes the way
+// sh does, without looking inside things like $(...), which is close enough
+// for a warning.
+func endsInQuotes(s string) bool {
+	var quote byte // the open quote, or 0
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\\' && quote != '\'':
+			i++ // the next character is literal
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		case c == quote:
+			quote = 0
+		}
+	}
+	return quote != 0
+}
+
 func lower(items []string) []string {
 	out := make([]string, len(items))
 	for i, item := range items {

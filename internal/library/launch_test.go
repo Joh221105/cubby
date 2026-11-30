@@ -244,3 +244,22 @@ func serveElse(t *testing.T, network, addr string) int {
 	t.Cleanup(func() { _ = srv.Close() })
 	return l.Addr().(*net.TCPAddr).Port
 }
+
+// What the validator suggests for $CUBBY_DATA_DIR in a command works in this
+// platform's shell, with the space macOS puts in its path.
+func TestQuotedDataDirWorksInACommand(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "Application Support", "Cubby")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := shellRuntime{}.command("", `echo hi> "$CUBBY_DATA_DIR/out.txt"`, map[string]string{"CUBBY_DATA_DIR": dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if got := strings.TrimSpace(readFile(t, filepath.Join(dir, "out.txt"))); got != "hi" {
+		t.Errorf("out.txt = %q, want hi", got)
+	}
+}
