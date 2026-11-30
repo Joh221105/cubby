@@ -29,6 +29,8 @@ var (
 		"to invite you as a collaborator and to install the Cubby GitHub App on it")
 	// ErrUpToDate means the app already has the latest commit.
 	ErrUpToDate = errors.New("already up to date")
+	// ErrUpdating means the update asked for is already being set up.
+	ErrUpdating = errors.New("that update is already being set up; wait for it to finish")
 	// ErrNoReview means the review expired or was already used.
 	ErrNoReview = errors.New("that install was canceled or already done; start again")
 )
@@ -93,7 +95,9 @@ func (lib *Library) PrepareGitHub(ctx context.Context, refText string) (Review, 
 }
 
 // PrepareUpdate is PrepareGitHub for the newest commit an installed app
-// tracks. It returns ErrUpToDate if there's nothing new.
+// tracks. It returns ErrUpToDate if there's nothing new, and ErrUpdating if
+// that commit is already being set up. One whose setup failed is reviewed
+// again: installing it tries the setup again, which is how the CLI retries.
 func (lib *Library) PrepareUpdate(ctx context.Context, appID string) (Review, ImportResult, error) {
 	a, err := lib.store.App(ctx, appID)
 	if err != nil {
@@ -113,6 +117,13 @@ func (lib *Library) PrepareUpdate(ctx context.Context, appID string) (Review, Im
 	}
 	if resolved.SHA == a.Current.CommitSHA {
 		return Review{}, ImportResult{}, ErrUpToDate
+	}
+	incoming, err := lib.store.IncomingVersions(ctx)
+	if err != nil {
+		return Review{}, ImportResult{}, err
+	}
+	if v := incoming[appID]; unfinished(v) && isCommit(v, ref, resolved.SHA) {
+		return Review{}, ImportResult{}, fmt.Errorf("%s %s: %w", a.Name, v.Version, ErrUpdating)
 	}
 	return lib.prepare(ctx, ref)
 }
@@ -266,6 +277,12 @@ func trackedRef(v store.Version) (github.Ref, bool) {
 	return github.Ref{Owner: owner, Repo: repo, Ref: v.SourceRef}, true
 }
 
+// isCommit reports whether v was installed from the commit sha of ref's
+// repository.
+func isCommit(v store.Version, ref github.Ref, sha string) bool {
+	return v.Source == store.SourceGitHub && strings.EqualFold(v.Repo, ref.FullName()) && v.CommitSHA == sha
+}
+
 func (lib *Library) client() (*github.Client, error) {
 	lib.mu.Lock()
 	defer lib.mu.Unlock()
@@ -331,11 +348,18 @@ type updateState struct {
 }
 
 // CheckUpdates asks GitHub whether each app installed from it has a newer
-// commit, and whether the user can still reach it. Apps that can't be
+// commit, not counting one that's already the app's incoming version, and
+// whether the user can still reach it. Apps that can't be
 // checked right now (offline, rate limited, or private while signed out)
 // keep their last result.
 func (lib *Library) CheckUpdates(ctx context.Context) error {
 	gh, err := lib.client()
+	if err != nil {
+		return err
+	}
+	// Read before the apps: an update that takes over in between is then seen
+	// in both rather than in neither.
+	incoming, err := lib.store.IncomingVersions(ctx)
 	if err != nil {
 		return err
 	}
@@ -363,7 +387,7 @@ func (lib *Library) CheckUpdates(ctx context.Context) error {
 		case err != nil:
 			errs = append(errs, fmt.Errorf("checking %s for updates: %w", a.Name, err))
 			continue
-		case resolved.SHA != a.Current.CommitSHA:
+		case resolved.SHA != a.Current.CommitSHA && !isCommit(incoming[a.ID], ref, resolved.SHA):
 			state.update = &Update{Ref: resolved.Ref, Commit: resolved.SHA}
 		}
 		lib.mu.Lock()
