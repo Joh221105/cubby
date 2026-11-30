@@ -74,7 +74,8 @@ const openWait = 5 * time.Second
 type Options struct {
 	// OnChange, if not nil, is called whenever the set of apps or their
 	// running state changes, including when an app exits on its own. It must
-	// not change the library itself.
+	// not change the library itself, nor call Reclaimable: either would wait
+	// for the change that's being reported to finish.
 	OnChange func()
 	// ReadOnly opens the library beside the process that owns it, without
 	// changing anything. Changes return ErrReadOnly.
@@ -129,20 +130,25 @@ func takeOwnership(ctx context.Context, l layout.Layout, wait time.Duration) (*l
 
 // openReadOnly opens the database for reading. One that's missing or from an
 // older Cubby is first created or migrated, which only the owner may do.
+// Where locks don't work (some network disks), no other process can be the
+// owner, and migrating is safe without one: each step is a transaction.
 func openReadOnly(ctx context.Context, l layout.Layout) (*store.Store, error) {
 	db, err := store.OpenReadOnly(ctx, l.Database())
 	if !errors.Is(err, store.ErrOldSchema) {
 		return db, err
 	}
-	owner, err := takeOwnership(ctx, l, 0)
-	if err != nil {
-		return nil, err
+	owner, lockErr := takeOwnership(ctx, l, 0)
+	if errors.Is(lockErr, ErrInUse) {
+		return nil, lockErr
 	}
 	migrated, err := store.Open(ctx, l.Database())
 	if err == nil {
 		err = migrated.Close()
 	}
-	if err := errors.Join(err, owner.Release()); err != nil {
+	if owner != nil {
+		err = errors.Join(err, owner.Release())
+	}
+	if err != nil {
 		return nil, err
 	}
 	return store.OpenReadOnly(ctx, l.Database())
@@ -484,11 +490,12 @@ func (lib *Library) status(a store.App, last store.Session) Status {
 	}
 }
 
-// versionDir is the folder an installed version lives in.
+// versionDir is the folder an installed version lives in. If the library's
+// record of it is damaged, that's a folder that doesn't exist.
 func (lib *Library) versionDir(v store.Version) string {
-	folder := v.Folder
-	if folder == "" { // recorded before Cubby stored it
-		folder = folderName(v, shortHash)
+	folder, ok := versionFolder(v)
+	if !ok {
+		return filepath.Join(lib.layout.Root, topApps, ".damaged")
 	}
 	return lib.layout.Version(v.AppID, folder)
 }

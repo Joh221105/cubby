@@ -23,7 +23,7 @@ const logMaxAge = 30 * 24 * time.Hour
 
 // Reclaimable kinds.
 const (
-	ReclaimVersion   = "version"   // an installed version that's neither current nor previous
+	ReclaimVersion   = "version"   // an installed version older than the current and previous ones
 	ReclaimToolchain = "toolchain" // a Node, Python, or uv no installed version uses
 	ReclaimLog       = "log"       // an old log
 	ReclaimLeftover  = "leftover"  // what an interrupted install or removal left behind
@@ -40,6 +40,7 @@ type Reclaimable struct {
 	// AppID is the app a version, log, or leftover belongs to.
 	AppID string `json:"appId,omitempty"`
 
+	target    target
 	versionID int64
 }
 
@@ -61,9 +62,9 @@ func (lib *Library) Reclaimable(ctx context.Context) (Cleanup, error) {
 	return lib.planCleanup(ctx)
 }
 
-// FreeUpSpace removes what no app needs: versions other than each app's
-// current and previous ones (and one it's being updated to), toolchains no
-// remaining version uses, and old logs. It never touches apps' data, or
+// FreeUpSpace removes what no app needs: versions older than each app's
+// current and previous ones, toolchains no remaining version uses, and old
+// logs. It never touches apps' data, or
 // anything of an app that's running or setting up. It only ever runs when the
 // user asks for it. Whatever can't be removed is left out of the result and
 // reported in the error; the rest is still removed.
@@ -97,20 +98,18 @@ func (lib *Library) FreeUpSpace(ctx context.Context) (Cleanup, error) {
 	return done, errors.Join(errs...)
 }
 
-// reclaim removes one item. A version leaves the library before its folder is
-// deleted, so a crash in between leaves a folder no version claims (which the
-// next cleanup or import removes), never a version without its files.
+// reclaim removes one item.
 func (lib *Library) reclaim(ctx context.Context, item Reclaimable) error {
-	if item.Kind == ReclaimVersion {
-		if err := lib.store.RemoveVersion(ctx, item.versionID); err != nil {
-			return err
-		}
-		lib.manifests.Delete(item.Path)
+	if item.Kind != ReclaimVersion {
+		return lib.remove(item.target)
 	}
-	if item.Path == "" {
-		return nil // its folder belongs to another version too
+	forget := func() error { return lib.store.RemoveVersion(ctx, item.versionID) }
+	if item.target == (target{}) {
+		return forget() // its folder belongs to another version too
 	}
-	return lib.remove(item.Path)
+	err := lib.removeVersionFolder(item.target, forget)
+	lib.manifests.Delete(item.Path)
+	return err
 }
 
 // planCleanup works out what can be removed. The caller holds changing, so
@@ -146,7 +145,7 @@ func (lib *Library) planCleanup(ctx context.Context) (Cleanup, error) {
 		setup := slices.ContainsFunc(versions, unfinished)
 		settingUp = settingUp || setup
 		launched := slices.ContainsFunc(open, func(s store.Session) bool { return s.AppID == a.ID })
-		if setup || launched || lib.busy(a.ID, versions) {
+		if !appIDs.MatchString(a.ID) || setup || launched || lib.busy(a.ID, versions) {
 			kept = append(kept, versions...)
 			continue
 		}
@@ -168,22 +167,22 @@ func unfinished(v store.Version) bool {
 }
 
 // split sorts an app's versions, newest first, into those to keep and those
-// to drop. It keeps the current version, the one a rollback goes to, and one
-// being updated to. An app rolled back to its oldest version has nothing to
-// roll back to; it keeps the newest of the others, to go forward to.
+// to drop. It keeps the current version, the one a rollback goes to, one
+// being updated to, and working ones newer than the current: the app was
+// rolled back from those, and may go forward to them again. A version whose
+// record is damaged stays too, since there's no telling what it's about.
 func split(a store.App, versions []store.Version, previous, incoming int64) (keep, drop []store.Version) {
-	if previous == 0 {
-		i := slices.IndexFunc(versions, func(v store.Version) bool {
-			return v.ID != a.Current.ID && v.SetupStatus == store.SetupReady
-		})
-		if i >= 0 {
-			previous = versions[i].ID
-		}
-	}
+	newer := true
 	for _, v := range versions {
-		if v.ID == a.Current.ID || v.ID == previous || v.ID == incoming {
+		if v.ID == a.Current.ID {
+			newer = false
+		}
+		_, sound := versionFolder(v)
+		switch {
+		case v.ID == a.Current.ID, v.ID == previous, v.ID == incoming, !sound,
+			newer && v.SetupStatus == store.SetupReady:
 			keep = append(keep, v)
-		} else {
+		default:
 			drop = append(drop, v)
 		}
 	}
@@ -197,17 +196,15 @@ func (lib *Library) planVersions(plan *Cleanup, a store.App, keep, drop []store.
 	}
 	for _, v := range drop {
 		item := Reclaimable{Kind: ReclaimVersion, Label: a.Name + " " + v.Version, AppID: a.ID, versionID: v.ID}
-		dir := lib.versionDir(v)
-		if folder := strings.ToLower(dir); !taken[folder] {
-			taken[folder] = true
-			item.Path, item.Bytes = dir, diskUse(dir)
+		folder, _ := versionFolder(v) // sound, or split would have kept it
+		t := target{topApps, a.ID, folder}
+		if key := strings.ToLower(lib.path(t)); !taken[key] {
+			taken[key] = true
+			item.target, item.Path, item.Bytes = t, lib.path(t), diskUse(lib.path(t))
 		}
 		plan.add(item)
 	}
 }
-
-// versionFolder matches the names Cubby gives version folders.
-var versionFolder = regexp.MustCompile(`^\d+\.\d+\.\d+[0-9A-Za-z.-]*\+[0-9a-f]{7,}$`)
 
 // planLeftovers adds the folders among an app's versions that no version
 // claims: half-finished imports, and versions whose removal was cut off.
@@ -215,12 +212,13 @@ func (lib *Library) planLeftovers(plan *Cleanup, a store.App, versions []store.V
 	dir := lib.layout.App(a.ID)
 	entries, _ := os.ReadDir(dir) // unreadable means nothing to clean
 	for _, e := range entries {
-		path := filepath.Join(dir, e.Name())
+		t := target{topApps, a.ID, e.Name()}
+		path := lib.path(t)
 		claimed := slices.ContainsFunc(versions, func(v store.Version) bool { return sameFolder(lib.versionDir(v), path) })
-		if claimed || !e.IsDir() || (!strings.HasPrefix(e.Name(), stagingPrefix) && !versionFolder.MatchString(e.Name())) {
-			continue
+		if claimed || !e.IsDir() || !t.valid() {
+			continue // not a version's, or not one Cubby knows the name of
 		}
-		plan.add(Reclaimable{Kind: ReclaimLeftover, Label: "leftovers of " + a.Name, AppID: a.ID, Path: path, Bytes: diskUse(path)})
+		plan.add(Reclaimable{Kind: ReclaimLeftover, Label: "leftovers of " + a.Name, AppID: a.ID, target: t, Path: path, Bytes: diskUse(path)})
 	}
 }
 
@@ -236,7 +234,7 @@ func (lib *Library) planLogs(plan *Cleanup, a store.App) {
 				continue
 			}
 			plan.add(Reclaimable{Kind: ReclaimLog, Label: a.Name + "'s " + kind + " log from " + info.ModTime().Format(time.DateOnly),
-				AppID: a.ID, Path: path, Bytes: info.Size()})
+				AppID: a.ID, target: target{topLogs, a.ID, filepath.Base(path)}, Path: path, Bytes: info.Size()})
 		}
 	}
 }
@@ -295,7 +293,7 @@ func (lib *Library) planTools(plan *Cleanup, folder, name string, used func(entr
 		if used(e.Name()) || strings.HasPrefix(e.Name(), ".") || (!e.IsDir() && e.Type()&(fs.ModeSymlink|fs.ModeIrregular) == 0) {
 			continue
 		}
-		path := filepath.Join(dir, e.Name())
-		plan.add(Reclaimable{Kind: ReclaimToolchain, Label: name + " " + e.Name(), Path: path, Bytes: diskUse(path)})
+		t := target{topToolchains, folder, e.Name()}
+		plan.add(Reclaimable{Kind: ReclaimToolchain, Label: name + " " + e.Name(), target: t, Path: lib.path(t), Bytes: diskUse(lib.path(t))})
 	}
 }

@@ -169,35 +169,67 @@ func TestReinstallingAfterAnUnfinishedUninstall(t *testing.T) {
 
 func TestRemoveStaysInsideCubbysFolder(t *testing.T) {
 	lib, _ := openLibrary(t)
+	const id = "dev.john.a"
 	outside := t.TempDir()
 	precious := filepath.Join(outside, "precious.txt")
 	write(t, precious, "keep me")
 
-	for _, path := range []string{lib.layout.Root, filepath.Dir(lib.layout.Root), outside, precious,
-		filepath.Join(lib.layout.Root, "..", filepath.Base(outside))} {
-		if err := lib.remove(path); err == nil {
-			t.Errorf("remove(%s) succeeded", path)
+	for _, bad := range []target{
+		{}, {topApps, "", ""}, {topApps, ".", ""}, {topApps, "..", ""}, {topApps, "../data", ""}, {topApps, id + "/..", ""},
+		{topApps, id, ".."}, {topApps, id, "../../data/" + id}, {topApps, id, "notes"}, {topApps, id, "1.0.0+abcdef0/x"},
+		{topApps, id, ".import-1/../.."}, {topApps, id, `.removed-1\..\..`}, {topApps, id, "1.0.0+abcdef0\n"}, {topApps, "", "1.0.0+abcdef0"},
+		{topLogs, id, "../" + id}, {topLogs, id, "../../x.log"}, {topLogs, id, "notes.txt"}, {topLogs, "", "x.log"},
+		{topData, "", ""}, {topData, id, "notes.txt"}, {topData, "../apps", ""},
+		{topToolchains, "", ""}, {topToolchains, "node", ""}, {topToolchains, "node", ".."}, {topToolchains, "cache", "npm"},
+		{"", "cubby.db", ""}, {"cubby.db", id, ""}, {"staging", id, ""}, {"..", id, ""}, {outside, id, ""},
+	} {
+		if bad.valid() {
+			t.Errorf("%q counts as valid", bad)
+		}
+		if err := lib.remove(bad); err == nil {
+			t.Errorf("remove(%q) succeeded", bad)
+		}
+		if err := lib.removeVersionFolder(bad, func() error { t.Errorf("%q: the row was removed", bad); return nil }); err == nil {
+			t.Errorf("removeVersionFolder(%q) succeeded", bad)
 		}
 	}
+	for _, good := range []target{
+		{topApps, id, ""}, {topApps, id, "1.0.0+abcdef0"}, {topApps, id, "1.0.0-rc.1+abcdef0123456789"}, {topApps, id, ".import-123"},
+		{topApps, id, ".removed-1.0.0+abcdef0"}, {topLogs, id, ""}, {topLogs, id, "20260101T000000.000Z-setup.log"}, {topData, id, ""},
+		{topToolchains, "node", "24.1.0"}, {topToolchains, "python", "cpython-3.12.9-macos-aarch64-none"}, {topToolchains, "uv", "0.1.0"},
+	} {
+		write(t, filepath.Join(lib.path(good), "file"), "x")
+		if err := lib.remove(good); err != nil {
+			t.Errorf("remove(%q) = %v", good, err)
+		}
+		assertGone(t, lib.path(good))
+	}
 
-	// Links out of Cubby's folder aren't followed: not the last part of a
+	// Links below Cubby's own folders aren't followed: not the last part of a
 	// path, and not one before it.
-	write(t, filepath.Join(lib.layout.App("dev.john.a"), "file"), "x")
-	if err := os.Symlink(outside, filepath.Join(lib.layout.App("dev.john.a"), "link")); err != nil {
+	version := target{topApps, id, "1.0.0+abcdef0"}
+	write(t, filepath.Join(lib.path(version), "file"), "x")
+	if err := os.Symlink(outside, filepath.Join(lib.path(version), "link")); err != nil {
 		t.Skipf("can't make links here: %v", err)
 	}
-	if err := lib.remove(lib.layout.App("dev.john.a")); err != nil {
+	if err := lib.remove(version); err != nil {
 		t.Error(err)
 	}
-	assertGone(t, lib.layout.App("dev.john.a"))
-	if err := os.MkdirAll(filepath.Dir(lib.layout.Logs("dev.john.a")), 0o755); err != nil {
+	assertGone(t, lib.path(version))
+	write(t, filepath.Join(outside, "old.log"), "x")
+	if err := os.RemoveAll(lib.layout.Logs(id)); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, lib.layout.Logs("dev.john.a")); err != nil {
+	if err := os.Symlink(outside, lib.layout.Logs(id)); err != nil {
 		t.Fatal(err)
 	}
-	if err := lib.remove(filepath.Join(lib.layout.Logs("dev.john.a"), "precious.txt")); err == nil {
+	if err := lib.remove(target{topLogs, id, "old.log"}); err == nil {
 		t.Error("remove() went through a link out of Cubby's folder")
 	}
+	if err := lib.remove(target{top: topLogs, owner: id}); err != nil {
+		t.Error(err)
+	}
+	assertGone(t, lib.layout.Logs(id))
 	assertExists(t, precious)
+	assertExists(t, filepath.Join(outside, "old.log"))
 }

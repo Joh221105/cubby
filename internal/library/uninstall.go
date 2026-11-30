@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
-	"path/filepath"
 
 	"github.com/Joh221105/cubby/internal/store"
 )
@@ -35,6 +33,9 @@ func (lib *Library) Uninstall(ctx context.Context, appID string, deleteData bool
 	if err := lib.writable(); err != nil {
 		return Uninstalled{}, err
 	}
+	if !appIDs.MatchString(appID) {
+		return Uninstalled{}, fmt.Errorf("%q isn't an app ID", appID)
+	}
 	lib.changing.Lock()
 	defer lib.changing.Unlock()
 	a, err := lib.store.App(ctx, appID)
@@ -45,6 +46,16 @@ func (lib *Library) Uninstall(ctx context.Context, appID string, deleteData bool
 	if err != nil {
 		return Uninstalled{}, err
 	}
+	targets := uninstallTargets(appID, deleteData)
+	for _, t := range targets {
+		top, err := lib.openTop(t.top)
+		if err != nil { // its files couldn't be removed, so the app stays
+			return Uninstalled{}, err
+		}
+		if top != nil {
+			_ = top.Close() // only a handle to the folder
+		}
+	}
 	if err := lib.forget(ctx, a, versions, deleteData); err != nil {
 		return Uninstalled{}, err
 	}
@@ -54,8 +65,8 @@ func (lib *Library) Uninstall(ctx context.Context, appID string, deleteData bool
 	defer lib.notify()
 
 	result := Uninstalled{ID: a.ID, Name: a.Name}
-	for _, dir := range lib.appFolders(appID, deleteData) {
-		result.Bytes += diskUse(dir)
+	for _, t := range targets {
+		result.Bytes += diskUse(lib.path(t))
 	}
 	if err := lib.removeUninstalled(ctx, store.Uninstall{AppID: appID, DeleteData: deleteData}); err != nil {
 		return result, fmt.Errorf("%s is uninstalled, but some of its files couldn't be removed; "+
@@ -82,21 +93,22 @@ func (lib *Library) forget(ctx context.Context, a store.App, versions []store.Ve
 	return nil
 }
 
-// appFolders are the folders an uninstall removes.
-func (lib *Library) appFolders(appID string, deleteData bool) []string {
-	dirs := []string{lib.layout.App(appID), lib.layout.Logs(appID)}
+// uninstallTargets are what an uninstall removes.
+func uninstallTargets(appID string, deleteData bool) []target {
+	targets := []target{{top: topApps, owner: appID}, {top: topLogs, owner: appID}}
 	if deleteData {
-		dirs = append(dirs, lib.layout.Data(appID))
+		targets = append(targets, target{top: topData, owner: appID})
 	}
-	return dirs
+	return targets
 }
 
 // removeUninstalled removes an uninstalled app's files, and clears the record
-// that they're to be removed once they're all gone.
+// that they're to be removed once they're all gone. A record that doesn't
+// name an app is never acted on.
 func (lib *Library) removeUninstalled(ctx context.Context, u store.Uninstall) error {
 	var errs []error
-	for _, dir := range lib.appFolders(u.AppID, u.DeleteData) {
-		errs = append(errs, lib.remove(dir))
+	for _, t := range uninstallTargets(u.AppID, u.DeleteData) {
+		errs = append(errs, lib.remove(t))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return err
@@ -133,47 +145,4 @@ func (lib *Library) clearUninstalled(ctx context.Context, appID string) error {
 		}
 	}
 	return nil
-}
-
-// remove deletes a file or folder inside Cubby's folder, along with
-// everything in it. Links are deleted, never followed, so nothing outside
-// Cubby's folder can be touched.
-func (lib *Library) remove(path string) error {
-	rel, err := filepath.Rel(lib.layout.Root, path)
-	if err != nil {
-		return err
-	}
-	if rel == "." || !filepath.IsLocal(rel) {
-		return fmt.Errorf("refusing to delete %s: it isn't inside Cubby's folder", path)
-	}
-	root, err := os.OpenRoot(lib.layout.Root)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer root.Close() //nolint:errcheck // only a handle to the folder
-	err = root.RemoveAll(rel)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil // a parent folder is missing, so there's nothing to delete
-	}
-	return err
-}
-
-// diskUse is how many bytes the files in a file or folder hold, counting a
-// file with several names once per name and not following links. Whatever
-// can't be read counts as nothing.
-func diskUse(path string) int64 {
-	var total int64
-	_ = filepath.WalkDir(path, func(_ string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return nil //nolint:nilerr // unreadable files just aren't counted
-		}
-		if info, err := entry.Info(); err == nil && info.Mode().IsRegular() {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total
 }

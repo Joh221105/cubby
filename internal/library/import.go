@@ -36,6 +36,9 @@ type ImportResult struct {
 // the app's current version, once its setup succeeds if it has one. The
 // previous version is kept.
 func (lib *Library) Import(ctx context.Context, path string) (ImportResult, error) {
+	if err := lib.writable(); err != nil {
+		return ImportResult{}, err
+	}
 	m, diags, err := manifest.Load(path)
 	if err != nil {
 		return ImportResult{}, err
