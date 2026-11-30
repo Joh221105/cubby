@@ -3,6 +3,8 @@ package httpclient
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net"
@@ -72,6 +74,40 @@ func TestAResponseThatStopsPartwayFails(t *testing.T) {
 	}
 	data, err := io.ReadAll(resp.Body)
 	if !errors.Is(err, ErrStalled) || string(data) != "half" {
+		t.Errorf("read %q, %v; want ErrStalled", data, err)
+	}
+}
+
+// GitHub and nodejs.org speak HTTP/2, which times its own waits.
+func TestTimeoutsApplyToHTTP2(t *testing.T) {
+	done := make(chan struct{})
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/stall" {
+			_, _ = io.WriteString(w, "half")
+			_ = http.NewResponseController(w).Flush()
+		}
+		<-done
+	}))
+	s.EnableHTTP2 = true
+	s.StartTLS()
+	t.Cleanup(func() { close(done); s.Close() })
+	c := quick.Client()
+	roots := x509.NewCertPool()
+	roots.AddCert(s.Certificate())
+	c.Transport.(*stallGuard).next.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+
+	resp, err := get(t, c, s.URL+"/silent")
+	if ne := net.Error(nil); !errors.As(err, &ne) || !ne.Timeout() {
+		t.Errorf("get = %v, %v; want a timeout", resp, err)
+	}
+	resp, err = get(t, c, s.URL+"/stall")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.ProtoMajor != 2 {
+		t.Fatalf("used %s, want HTTP/2", resp.Proto)
+	}
+	if data, err := io.ReadAll(resp.Body); !errors.Is(err, ErrStalled) {
 		t.Errorf("read %q, %v; want ErrStalled", data, err)
 	}
 }
