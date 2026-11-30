@@ -16,6 +16,13 @@ import (
 // killing its group.
 const DefaultGrace = 5 * time.Second
 
+// outputDelay is how long to keep reading a program's output after it exits.
+// Children still writing get to finish, but one that left the group, such as
+// a daemon, could hold the output open forever. It matches DefaultGrace so
+// that during Stop a child gets its whole grace period to clean up, even if
+// the program itself quits at once.
+const outputDelay = DefaultGrace
+
 // errNoGracefulStop means the platform has no polite way to ask this group to
 // quit, so Stop kills it straight away.
 var errNoGracefulStop = errors.New("no graceful stop available")
@@ -40,6 +47,7 @@ func Start(cmd *exec.Cmd) (*Group, error) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	prepare(cmd.SysProcAttr)
+	cmd.WaitDelay = outputDelay
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -79,7 +87,9 @@ func (g *Group) Pids() ([]int, error) {
 	return g.sys.pids(g.Pid())
 }
 
-// Done is closed once the program and its group have exited.
+// Done is closed once the program and its group have exited and its output
+// has been read. Output from a process that left the group is read only until
+// outputDelay after the program exits.
 func (g *Group) Done() <-chan struct{} {
 	return g.done
 }
@@ -123,6 +133,9 @@ func (g *Group) Stop() error {
 
 func (g *Group) wait() {
 	err := g.cmd.Wait()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // the program itself exited cleanly
+	}
 
 	// The program has exited; end anything it left behind so nothing it
 	// started outlives it.
