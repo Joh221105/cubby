@@ -18,6 +18,7 @@ const (
 	topLogs       = "logs"
 	topData       = "data"
 	topToolchains = "toolchains"
+	topStaging    = "staging"
 )
 
 // target is something Cubby may delete. It's built from names rather than
@@ -103,16 +104,66 @@ func (lib *Library) remove(t target) error {
 // openTop opens one of the top folders for removing things from it, or
 // returns nil if there's no such folder. People move these to another disk
 // and leave a link behind, so this one link is followed; nothing below it is.
+// It refuses a folder that's also something else of Cubby's: what's removed
+// from a "logs" that links to "data" would be data.
 func (lib *Library) openTop(name string) (*os.Root, error) {
 	path := filepath.Join(lib.layout.Root, name)
 	top, err := os.OpenRoot(path)
-	if !errors.Is(err, fs.ErrNotExist) {
-		return top, err
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("%s links to a folder that can't be found; if it's on another disk, connect it: %w", path, err)
 	}
-	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("%s links to a folder that can't be found; if it's on another disk, connect it: %w", path, err)
+	info, err := top.Stat(".") // of the folder opened, wherever path leads by now
+	if err == nil {
+		err = lib.checkTop(name, info)
+	}
+	if err != nil {
+		return nil, errors.Join(err, top.Close())
+	}
+	return top, nil
+}
+
+// checkTop refuses a top folder, by what its path resolves to, that's also
+// another one, Cubby's folder, or a folder Cubby's is in.
+func (lib *Library) checkTop(name string, top fs.FileInfo) error {
+	path := filepath.Join(lib.layout.Root, name)
+	// Folders that can't be reached can't be the one just opened.
+	is := func(p string) bool {
+		info, err := os.Stat(p)
+		return err == nil && os.SameFile(info, top)
+	}
+	for _, other := range []string{topApps, topLogs, topData, topToolchains, topStaging} {
+		if p := filepath.Join(lib.layout.Root, other); other != name && is(p) {
+			return fmt.Errorf("%s and %s are the same folder, so Cubby won't delete anything in it; "+
+				"give each a folder of its own", path, p)
+		}
+	}
+	root, err := filepath.Abs(lib.layout.Root)
+	if err != nil {
+		return err
+	}
+	// Through links or not, every folder it's in counts.
+	roots := []string{root}
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		roots = append(roots, resolved)
+	}
+	for _, p := range roots {
+		for ; ; p = filepath.Dir(p) {
+			if is(p) {
+				return fmt.Errorf("%s leads to %s, which holds all of Cubby's files, so Cubby won't delete anything in it; "+
+					"give it a folder of its own", path, p)
+			}
+			if p == filepath.Dir(p) {
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // removeAll deletes a path in root. Folders made read-only, as some package

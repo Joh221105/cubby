@@ -186,6 +186,124 @@ func TestUninstallAndCleanWithTheOtherDiskMissing(t *testing.T) {
 	}
 }
 
+// A folder linked to another of Cubby's would have one kind of thing deleted
+// as if it were the other.
+func TestNothingIsRemovedThroughAFolderLinkedToAnother(t *testing.T) {
+	ctx := context.Background()
+	outside := t.TempDir()
+	for name, links := range map[string]map[string]string{
+		"apps to data":                  {"apps": "data"},
+		"data to apps":                  {"data": "apps"},
+		"logs to data":                  {"logs": "data"},
+		"apps to toolchains":            {"apps": "toolchains"},
+		"apps to the downloads":         {"apps": "staging"},
+		"apps to Cubby's folder":        {"apps": "."},
+		"apps to the folder above":      {"apps": ".."},
+		"apps far above":                {"apps": "../.."},
+		"apps and data to one folder":   {"apps": outside, "data": outside},
+		"apps to data on another disk":  {"apps": "data", "data": outside},
+		"apps through a link elsewhere": {"apps": filepath.Join(outside, "link")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "above", "Cubby")
+			lib, err := Open(ctx, layout.Layout{Root: root}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = lib.Close() })
+			installTextbook(t, lib)
+			for _, top := range []string{"toolchains", "staging"} {
+				if err := os.MkdirAll(filepath.Join(root, top), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for top, to := range links {
+				if err := os.Rename(filepath.Join(root, top), filepath.Join(root, top+"-moved")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(to, filepath.Join(root, top)); err != nil {
+					t.Skipf("can't make links here: %v", err)
+				}
+			}
+			if filepath.Base(links["apps"]) == "link" {
+				_ = os.Remove(links["apps"])
+				if err := os.Symlink(filepath.Join(root, "data"), links["apps"]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var notes []string
+			for top := range links {
+				notes = append(notes, filepath.Join(root, top, textbookID, "notes.txt"))
+			}
+			notes = append(notes, filepath.Join(root, "data", textbookID, "notes.txt"))
+			for _, path := range notes {
+				write(t, path, "my notes")
+			}
+
+			if _, err := lib.Uninstall(ctx, textbookID, false); err == nil {
+				t.Error("Uninstall() succeeded")
+			}
+			if _, err := lib.store.App(ctx, textbookID); err != nil {
+				t.Errorf("a refused uninstall still removed the app: %v", err)
+			}
+			for _, path := range notes {
+				assertExists(t, path)
+			}
+		})
+	}
+}
+
+// A folder that only shares a disk with Cubby's others is fine.
+func TestRemovingFromAFolderLinkedBesideCubby(t *testing.T) {
+	ctx := context.Background()
+	parent := t.TempDir()
+	lib, err := Open(ctx, layout.Layout{Root: filepath.Join(parent, "Cubby")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lib.Close() })
+	installTextbook(t, lib)
+	beside := filepath.Join(parent, "Cubby apps")
+	if err := os.Rename(filepath.Join(lib.layout.Root, "apps"), beside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(beside, filepath.Join(lib.layout.Root, "apps")); err != nil {
+		t.Skipf("can't make links here: %v", err)
+	}
+	if _, err := lib.Uninstall(ctx, textbookID, true); err != nil {
+		t.Error(err)
+	}
+	assertGone(t, filepath.Join(beside, textbookID))
+}
+
+// Old downloads are cleared on every start, so their folder can't be one of
+// Cubby's others either.
+func TestOldDownloadsArentClearedThroughALink(t *testing.T) {
+	lib, _ := openLibrary(t)
+	root := lib.layout.Root
+	notes := filepath.Join(lib.layout.Data(textbookID), "notes.txt")
+	write(t, notes, "my notes")
+	stale := filepath.Join(root, "staging", "0123456789abcdef01234567")
+	write(t, filepath.Join(stale, "file"), "x")
+	old := time.Now().Add(-stagingMaxAge - time.Hour)
+	for _, dir := range []string{filepath.Dir(notes), stale} {
+		if err := os.Chtimes(dir, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lib.cleanStaging()
+	assertGone(t, stale)
+
+	if err := os.Remove(filepath.Join(root, "staging")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("data", filepath.Join(root, "staging")); err != nil {
+		t.Skipf("can't make links here: %v", err)
+	}
+	lib.cleanStaging()
+	assertExists(t, notes)
+}
+
 // A version whose folder can't be deleted stays in the library, whole.
 func TestCleanKeepsAVersionItCantDelete(t *testing.T) {
 	ctx := context.Background()

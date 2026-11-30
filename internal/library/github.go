@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -327,10 +328,15 @@ const stagingMaxAge = 24 * time.Hour
 
 // cleanStaging deletes downloads that were never reviewed.
 func (lib *Library) cleanStaging() {
-	entries, _ := os.ReadDir(lib.layout.Staging()) // no staging folder is fine
+	staging, err := lib.openTop(topStaging)
+	if err != nil || staging == nil {
+		return // retried on the next start
+	}
+	defer staging.Close()                       //nolint:errcheck // only a handle to the folder
+	entries, _ := fs.ReadDir(staging.FS(), ".") // unreadable means nothing to clean
 	for _, e := range entries {
 		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > stagingMaxAge {
-			_ = os.RemoveAll(filepath.Join(lib.layout.Staging(), e.Name())) // retried on the next start
+			_ = removeAll(staging, e.Name()) // retried on the next start
 		}
 	}
 }
