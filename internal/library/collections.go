@@ -26,39 +26,42 @@ func (lib *Library) Collections(ctx context.Context) ([]Collection, error) {
 
 // AddToCollection puts an app in the named collection, creating it if needed.
 func (lib *Library) AddToCollection(ctx context.Context, appID, name string) error {
-	if _, err := lib.store.AddToCollection(ctx, appID, name); err != nil {
+	return lib.change(func() error {
+		_, err := lib.store.AddToCollection(ctx, appID, name)
 		return err
-	}
-	lib.notify()
-	return nil
+	})
 }
 
 // RemoveFromCollection takes an app out of a collection.
 func (lib *Library) RemoveFromCollection(ctx context.Context, appID string, collectionID int64) error {
-	return lib.changed(lib.store.RemoveFromCollection(ctx, appID, collectionID))
+	return lib.change(func() error { return lib.store.RemoveFromCollection(ctx, appID, collectionID) })
 }
 
 // RenameCollection renames a collection.
 func (lib *Library) RenameCollection(ctx context.Context, id int64, name string) error {
-	return lib.changed(lib.store.RenameCollection(ctx, id, name))
+	return lib.change(func() error { return lib.store.RenameCollection(ctx, id, name) })
 }
 
 // DeleteCollection deletes a collection; its apps stay in the library.
 func (lib *Library) DeleteCollection(ctx context.Context, id int64) error {
-	return lib.changed(lib.store.DeleteCollection(ctx, id))
+	return lib.change(func() error { return lib.store.DeleteCollection(ctx, id) })
 }
 
 // SetFavorite marks or unmarks an app as a favorite.
 func (lib *Library) SetFavorite(ctx context.Context, appID string, favorite bool) error {
-	return lib.changed(lib.store.SetFavorite(ctx, appID, favorite))
+	return lib.change(func() error { return lib.store.SetFavorite(ctx, appID, favorite) })
 }
 
-// changed notifies listeners if err is nil, and returns err.
-func (lib *Library) changed(err error) error {
-	if err == nil {
-		lib.notify()
+// change runs do, if the library may be changed, and then notifies listeners.
+func (lib *Library) change(do func() error) error {
+	if err := lib.writable(); err != nil {
+		return err
 	}
-	return err
+	if err := do(); err != nil {
+		return err
+	}
+	lib.notify()
+	return nil
 }
 
 // seedCollections puts a newly added app in the collections named by its

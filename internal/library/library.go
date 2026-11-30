@@ -14,6 +14,7 @@ import (
 
 	"github.com/Joh221105/cubby/internal/github"
 	"github.com/Joh221105/cubby/internal/layout"
+	"github.com/Joh221105/cubby/internal/lock"
 	"github.com/Joh221105/cubby/internal/manifest"
 	"github.com/Joh221105/cubby/internal/store"
 	"github.com/Joh221105/cubby/internal/toolchain"
@@ -25,6 +26,13 @@ type Library struct {
 	store    *store.Store
 	tools    *toolchain.Manager
 	onChange func()
+	// owner is the lock that makes this process the only one changing the
+	// library; nil if it was opened read-only.
+	owner *lock.Lock
+
+	// changing is held while versions are installed, switched, or removed, so
+	// that those never overlap. It's always taken before mu.
+	changing sync.Mutex
 
 	// Background setups run under bg, which Close cancels before waiting
 	// for them through setups.
@@ -50,19 +58,99 @@ type Library struct {
 	updates  map[string]updateState     // the last update check, by app ID
 }
 
-// Open opens the library in l, creating it if needed. onChange, if not nil,
-// is called whenever the set of apps or their running state changes,
-// including when an app exits on its own.
+// Errors from sharing a library between processes.
+var (
+	// ErrInUse means another process owns the library.
+	ErrInUse = errors.New("another Cubby process is using this library")
+	// ErrReadOnly means the library was opened with ReadOnly.
+	ErrReadOnly = errors.New("the library is open for reading only")
+)
+
+// openWait is how long Open waits for another process, such as a cubby
+// command that's about to finish, to let go of the library.
+const openWait = 5 * time.Second
+
+// Options are how to open a library.
+type Options struct {
+	// OnChange, if not nil, is called whenever the set of apps or their
+	// running state changes, including when an app exits on its own. It must
+	// not change the library itself.
+	OnChange func()
+	// ReadOnly opens the library beside the process that owns it, without
+	// changing anything. Changes return ErrReadOnly.
+	ReadOnly bool
+	// Wait is how long to wait for another process that owns the library
+	// before returning ErrInUse. Ignored with ReadOnly.
+	Wait time.Duration
+}
+
+// Open opens the library in l for changes, creating it if needed, as the only
+// process that may do so until Close. If another process owns it and doesn't
+// finish within a few seconds, Open returns ErrInUse. onChange is as in
+// Options.
 func Open(ctx context.Context, l layout.Layout, onChange func()) (*Library, error) {
-	db, err := store.Open(ctx, l.Database())
+	return OpenWith(ctx, l, Options{OnChange: onChange, Wait: openWait})
+}
+
+// OpenWith is Open with options.
+func OpenWith(ctx context.Context, l layout.Layout, opts Options) (*Library, error) {
+	if opts.ReadOnly {
+		db, err := openReadOnly(ctx, l)
+		if err != nil {
+			return nil, err
+		}
+		return newLibrary(l, db, opts.OnChange), nil
+	}
+
+	owner, err := takeOwnership(ctx, l, opts.Wait)
 	if err != nil {
 		return nil, err
 	}
-	if err := db.FailInterruptedSetups(ctx); err != nil {
-		return nil, errors.Join(err, db.Close())
+	db, err := store.Open(ctx, l.Database())
+	if err != nil {
+		return nil, errors.Join(err, owner.Release())
 	}
+	lib := newLibrary(l, db, opts.OnChange)
+	lib.owner = owner
+	if err := lib.recover(ctx); err != nil {
+		lib.cancel()
+		return nil, errors.Join(err, db.Close(), owner.Release())
+	}
+	return lib, nil
+}
+
+func takeOwnership(ctx context.Context, l layout.Layout, wait time.Duration) (*lock.Lock, error) {
+	owner, err := lock.AcquireWithin(ctx, l.Lock(), wait)
+	if errors.Is(err, lock.ErrHeld) {
+		return nil, ErrInUse
+	}
+	return owner, err
+}
+
+// openReadOnly opens the database for reading. One that's missing or from an
+// older Cubby is first created or migrated, which only the owner may do.
+func openReadOnly(ctx context.Context, l layout.Layout) (*store.Store, error) {
+	db, err := store.OpenReadOnly(ctx, l.Database())
+	if !errors.Is(err, store.ErrOldSchema) {
+		return db, err
+	}
+	owner, err := takeOwnership(ctx, l, 0)
+	if err != nil {
+		return nil, err
+	}
+	migrated, err := store.Open(ctx, l.Database())
+	if err == nil {
+		err = migrated.Close()
+	}
+	if err := errors.Join(err, owner.Release()); err != nil {
+		return nil, err
+	}
+	return store.OpenReadOnly(ctx, l.Database())
+}
+
+func newLibrary(l layout.Layout, db *store.Store, onChange func()) *Library {
 	bg, cancel := context.WithCancel(context.Background())
-	lib := &Library{
+	return &Library{
 		layout:    l,
 		store:     db,
 		tools:     toolchain.New(l.Toolchains()),
@@ -74,12 +162,28 @@ func Open(ctx context.Context, l layout.Layout, onChange func()) (*Library, erro
 		pending:   make(map[string]*pendingInstall),
 		updates:   make(map[string]updateState),
 	}
+}
+
+// recover cleans up what an earlier Cubby left behind by quitting in the
+// middle of something, such as in a crash. Only the owner may: to anyone
+// else, a running app or setup looks just like a leftover one.
+func (lib *Library) recover(ctx context.Context) error {
+	if err := lib.store.FailInterruptedSetups(ctx); err != nil {
+		return err
+	}
 	lib.cleanStaging()
 	if err := lib.reconcile(ctx); err != nil {
-		cancel()
-		return nil, errors.Join(err, db.Close())
+		return err
 	}
-	return lib, nil
+	return nil
+}
+
+// writable returns ErrReadOnly if the library was opened for reading only.
+func (lib *Library) writable() error {
+	if lib.owner == nil {
+		return ErrReadOnly
+	}
+	return nil
 }
 
 // Close stops every running app and any setup in progress, and closes the
@@ -100,7 +204,11 @@ func (lib *Library) Close() error {
 	}
 	lib.setups.Wait()
 	lib.watchers.Wait()
-	return errors.Join(append(errs, lib.store.Close())...)
+	errs = append(errs, lib.store.Close())
+	if lib.owner != nil {
+		errs = append(errs, lib.owner.Release())
+	}
+	return errors.Join(errs...)
 }
 
 // Location is the folder the library lives in.

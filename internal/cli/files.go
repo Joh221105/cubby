@@ -41,7 +41,7 @@ can install. It holds the files the app was installed with, never its setup
 output or its data. Files aren't signed yet, and the recipient's review says so.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return withLibrary(cmd, func(lib *library.Library) error {
+			return withLibraryReadOnly(cmd, func(lib *library.Library) error {
 				ctx := cmd.Context()
 				path := output
 				if path == "" {

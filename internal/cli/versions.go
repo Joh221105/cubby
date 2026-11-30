@@ -13,13 +13,33 @@ import (
 	"github.com/Joh221105/cubby/internal/library"
 )
 
-// withLibrary opens the library for one command and closes it afterwards.
-func withLibrary(cmd *cobra.Command, run func(lib *library.Library) error) (err error) {
+// errInUse explains why a command that changes the library can't run beside
+// the process that owns it.
+var errInUse = errors.New("your library is in use: Cubby is open, or another cubby command is running, and only one " +
+	"of them can change it at a time. Use the Cubby window instead, or quit Cubby and try again")
+
+// withLibrary opens the library for one command that changes it, and closes
+// it afterwards. While the desktop app or another command has it open, it
+// fails instead: changing it under them would stop the apps they're running.
+func withLibrary(cmd *cobra.Command, run func(lib *library.Library) error) error {
+	return openLibrary(cmd, library.Options{}, run)
+}
+
+// withLibraryReadOnly opens the library for one command that only reads it,
+// which works while Cubby is open.
+func withLibraryReadOnly(cmd *cobra.Command, run func(lib *library.Library) error) error {
+	return openLibrary(cmd, library.Options{ReadOnly: true}, run)
+}
+
+func openLibrary(cmd *cobra.Command, opts library.Options, run func(lib *library.Library) error) (err error) {
 	l, err := layout.Default()
 	if err != nil {
 		return err
 	}
-	lib, err := library.Open(cmd.Context(), l, nil)
+	lib, err := library.OpenWith(cmd.Context(), l, opts)
+	if errors.Is(err, library.ErrInUse) {
+		return errInUse
+	}
 	if err != nil {
 		return err
 	}
@@ -33,7 +53,7 @@ func newVersionsCmd() *cobra.Command {
 		Short: "List an app's installed versions",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return withLibrary(cmd, func(lib *library.Library) error {
+			return withLibraryReadOnly(cmd, func(lib *library.Library) error {
 				versions, err := lib.Versions(cmd.Context(), args[0])
 				if err != nil {
 					return err
