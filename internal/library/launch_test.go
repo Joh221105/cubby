@@ -99,9 +99,13 @@ func TestStoppingAStartingAppIsNotACrash(t *testing.T) {
 		}()
 		eventually(t, func() bool {
 			lib.mu.Lock()
-			defer lib.mu.Unlock()
 			inst := lib.running["dev.john.game"]
-			return inst != nil && inst.sessionID != 0
+			lib.mu.Unlock()
+			if inst == nil {
+				return false
+			}
+			<-inst.prepared
+			return true
 		}, "the app to start")
 		assertStatus(t, lib, "dev.john.game", StatusStarting)
 		if err := lib.Stop("dev.john.game"); err != nil {

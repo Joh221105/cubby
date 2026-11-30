@@ -19,6 +19,7 @@ import (
 	"github.com/Joh221105/cubby/internal/proc"
 	"github.com/Joh221105/cubby/internal/staticserve"
 	"github.com/Joh221105/cubby/internal/store"
+	"github.com/Joh221105/cubby/internal/toolchain"
 )
 
 // Launched describes an app after Launch.
@@ -41,15 +42,21 @@ type runner interface {
 	Err() error
 }
 
-// instance is one launch of an app.
+// instance is one launch of an app. It's registered as running before it's
+// prepared, so that preparing it (which can wait on a toolchain) doesn't need
+// Library.mu. Other goroutines may read its fields once prepared closes, or
+// as noted.
 type instance struct {
-	runner
-	url     string
-	open    manifest.OpenMode
-	logPath string
-	cleanup func() // runs after the app exits, e.g. closing its log file
+	runner   // nil if preparing it failed
+	prepared chan struct{}
+	cancel   func() // abandons preparing it
+	url      string
+	open     manifest.OpenMode
+	logPath  string
+	cleanup  func() // runs after the app exits, e.g. closing its log file
 
 	// For the session row.
+	versionID      int64
 	sessionID      int64
 	pid            int
 	port           int
@@ -61,9 +68,19 @@ type instance struct {
 	readyTimeout time.Duration
 
 	// Guarded by Library.mu.
-	starting bool // launched, not yet answering
+	starting bool // being prepared, or not yet answering
 	stopping bool // Stop was pressed
 	failed   bool // never got ready
+}
+
+// Stop stops the app, waiting for it to be prepared or to give up first.
+func (i *instance) Stop() error {
+	i.cancel()
+	<-i.prepared
+	if i.runner == nil {
+		return nil // it never started
+	}
+	return i.runner.Stop()
 }
 
 // endReason classifies how the launch ended, given its exit error. The
@@ -115,61 +132,130 @@ func (lib *Library) Launch(ctx context.Context, id string) (Launched, error) {
 	return launched, nil
 }
 
-// start starts the app and registers it as running.
+// start starts the app and registers it as running. Library.mu is held only
+// to look at and change what's registered, never while preparing the app.
 func (lib *Library) start(ctx context.Context, id string) (*instance, Launched, error) {
-	lib.mu.Lock()
-	defer lib.mu.Unlock()
-	if inst, ok := lib.running[id]; ok {
-		return inst, Launched{URL: inst.url, Open: inst.open, AlreadyRunning: true}, nil
-	}
-
-	a, err := lib.store.App(ctx, id)
+	prepareCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	inst := &instance{prepared: make(chan struct{}), cancel: cancel, starting: true}
+	other, err := lib.claim(ctx, id, inst)
 	if err != nil {
 		return nil, Launched{}, err
+	}
+	if other != nil {
+		return other, Launched{URL: other.url, Open: other.open, AlreadyRunning: true}, nil
+	}
+	lib.notify() // shows Starting while the app is prepared
+
+	err = lib.prepareLaunch(prepareCtx, id, inst)
+	if err == nil {
+		err = lib.startSession(ctx, id, inst)
+	}
+
+	lib.mu.Lock()
+	if err == nil {
+		inst.starting = inst.readyURL != ""
+		lib.watchers.Add(1) // before anyone waiting for prepared can stop it
+	} else {
+		if inst.stopping {
+			err = fmt.Errorf("launching %s: %w", id, ErrStopped)
+		}
+		delete(lib.running, id)
+	}
+	close(inst.prepared)
+	lib.mu.Unlock()
+	if err != nil {
+		lib.notify()
+		return nil, Launched{}, err
+	}
+	go lib.watch(id, inst)
+	return inst, Launched{URL: inst.url, Open: inst.open}, nil
+}
+
+// claim registers inst as the app's running instance. If the app is already
+// running, claim returns that instance instead, waiting while it's being
+// prepared; if preparing it fails, inst takes its place.
+func (lib *Library) claim(ctx context.Context, id string, inst *instance) (*instance, error) {
+	for {
+		lib.mu.Lock()
+		if lib.bg.Err() != nil {
+			lib.mu.Unlock()
+			return nil, fmt.Errorf("launching %s: Cubby is closing", id)
+		}
+		other, ok := lib.running[id]
+		if !ok {
+			lib.running[id] = inst
+			lib.mu.Unlock()
+			return nil, nil
+		}
+		lib.mu.Unlock()
+
+		select {
+		case <-other.prepared:
+			if other.runner != nil {
+				return other, nil
+			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// prepareLaunch starts the app's current version as inst.
+func (lib *Library) prepareLaunch(ctx context.Context, id string, inst *instance) error {
+	a, err := lib.store.App(ctx, id)
+	if err != nil {
+		return err
 	}
 	switch a.Current.SetupStatus {
 	case store.SetupReady:
 	case store.SetupFailed:
-		return nil, Launched{}, fmt.Errorf("%s's setup failed; retry it, or check its setup log in %s", a.Name, lib.layout.Logs(id))
+		return fmt.Errorf("%s's setup failed; retry it, or check its setup log in %s", a.Name, lib.layout.Logs(id))
 	default:
-		return nil, Launched{}, fmt.Errorf("%s is still being set up", a.Name)
+		return fmt.Errorf("%s is still being set up", a.Name)
 	}
 
 	dir := lib.versionDir(a.Current)
 	m, _, err := manifest.Load(dir)
 	if err != nil {
-		return nil, Launched{}, err
+		return err
 	}
 	if m == nil {
-		return nil, Launched{}, fmt.Errorf("the installed copy of %s has an invalid cubby.toml; import it again", a.Name)
+		return fmt.Errorf("the installed copy of %s has an invalid cubby.toml; import it again", a.Name)
 	}
 	platform := manifest.CurrentPlatform()
 	target, ok := m.LaunchFor(platform)
 	if !ok {
-		return nil, Launched{}, fmt.Errorf("%s doesn't run on %s", m.App.Name, platform.Label())
+		return fmt.Errorf("%s doesn't run on %s", m.App.Name, platform.Label())
 	}
 
-	inst, err := lib.startTarget(ctx, dir, m, target)
-	if err != nil {
-		return nil, Launched{}, fmt.Errorf("launching %s: %w", m.App.Name, err)
+	inst.versionID = a.Current.ID
+	if err := lib.startTarget(ctx, inst, dir, m, target); err != nil {
+		return fmt.Errorf("launching %s: %w", m.App.Name, err)
 	}
 	if inst.url != "" {
 		inst.open = target.Open
 	}
+	return nil
+}
+
+// startSession records the launch of inst, which has started. If it can't be
+// recorded, inst is stopped.
+func (lib *Library) startSession(ctx context.Context, id string, inst *instance) error {
+	var err error
 	inst.sessionID, err = lib.store.StartSession(ctx, store.Session{
-		AppID: id, VersionID: a.Current.ID, PID: inst.pid, Port: inst.port, StartedAt: time.Now(),
+		AppID: id, VersionID: inst.versionID, PID: inst.pid, Port: inst.port, StartedAt: time.Now(),
 		ProcessStartedAt: inst.processStarted, LogPath: inst.logPath,
 	})
 	if err != nil {
-		return nil, Launched{}, errors.Join(err, inst.Stop())
+		err = errors.Join(err, inst.runner.Stop())
+		inst.cleanup()
+		inst.runner = nil
 	}
-	lib.running[id] = inst
-	lib.watchers.Add(1)
-	go lib.watch(id, inst)
-	return inst, Launched{URL: inst.url, Open: inst.open}, nil
+	return err
 }
 
-func (lib *Library) startTarget(ctx context.Context, dir string, m *manifest.Manifest, target manifest.Launch) (*instance, error) {
+func (lib *Library) startTarget(ctx context.Context, inst *instance, dir string, m *manifest.Manifest, target manifest.Launch) error {
 	switch target.Type {
 	case manifest.LaunchStaticSite:
 		root := filepath.Join(dir, filepath.FromSlash(target.Root))
@@ -178,69 +264,93 @@ func (lib *Library) startTarget(ctx context.Context, dir string, m *manifest.Man
 			srv, err = staticserve.Start(root, 0) // the preferred port is taken
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return &instance{runner: srv, url: srv.URL(), cleanup: func() {}, stderr: newTailLines(stderrTailLines)}, nil
+		inst.runner, inst.url = srv, srv.URL()
+		inst.cleanup = func() {}
+		inst.stderr = newTailLines(stderrTailLines)
+		return nil
 	case manifest.LaunchWindow, manifest.LaunchWebServer:
-		return lib.startProcess(ctx, dir, m, target)
+		return lib.startProcess(ctx, inst, dir, m, target)
 	}
-	return nil, fmt.Errorf("%s apps can't be launched yet", target.Type)
+	return fmt.Errorf("%s apps can't be launched yet", target.Type)
 }
 
 // startProcess runs the app's command in its own process group, with its
 // toolchains and Cubby's variables in its environment and its output going
 // to a new log file.
-func (lib *Library) startProcess(ctx context.Context, dir string, m *manifest.Manifest, target manifest.Launch) (*instance, error) {
+func (lib *Library) startProcess(ctx context.Context, inst *instance, dir string, m *manifest.Manifest, target manifest.Launch) error {
 	port := target.Port
 	if port == 0 {
 		var err error
 		if port, err = portFor(m.App.ID); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	tools, err := lib.toolchains(ctx, m, io.Discard) // installed during setup, so no downloads here
+	tools, err := lib.launchToolchains(ctx, m)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	env, values, err := lib.environment(m, dir, target, tools, port)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	cmd, err := adapterFor(m.Runtime.Kind).command(dir, target.Run, values)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	log, err := lib.newLog(m.App.ID, "launch")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	stderr := newTailLines(stderrTailLines)
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdout = log
 	cmd.Stderr = io.MultiWriter(log, stderr)
+	if err := ctx.Err(); err != nil { // stopped while being prepared
+		return errors.Join(err, log.Close())
+	}
 	group, err := proc.Start(cmd)
 	if err != nil {
-		return nil, errors.Join(err, log.Close())
+		return errors.Join(err, log.Close())
 	}
 
-	inst := &instance{
-		runner:         group,
-		logPath:        log.Name(),
-		cleanup:        func() { _ = log.Close() }, // the app has exited; nothing else writes to it
-		pid:            group.Pid(),
-		port:           port,
-		processStarted: group.StartedAt(),
-		stderr:         stderr,
-	}
+	inst.runner = group
+	inst.logPath = log.Name()
+	inst.cleanup = func() { _ = log.Close() } // the app has exited; nothing else writes to it
+	inst.pid = group.Pid()
+	inst.port = port
+	inst.processStarted = group.StartedAt()
+	inst.stderr = stderr
 	if target.Type == manifest.LaunchWebServer {
 		// localhost rather than 127.0.0.1: some servers only listen on ::1.
 		inst.url = fmt.Sprintf("http://localhost:%d/", port)
 		inst.readyURL = fmt.Sprintf("http://localhost:%d%s", port, target.Ready.HTTP)
 		inst.readyTimeout = target.Ready.Timeout
-		inst.starting = true
 	}
-	return inst, nil
+	return nil
+}
+
+// launchToolchains finds the app's toolchains, which setup installed, so
+// nothing is normally downloaded. Another app's download can hold up looking,
+// so it gives up when ctx is done.
+func (lib *Library) launchToolchains(ctx context.Context, m *manifest.Manifest) ([]toolchain.Toolchain, error) {
+	type result struct {
+		tools []toolchain.Toolchain
+		err   error
+	}
+	found := make(chan result, 1)
+	go func() {
+		tools, err := lib.toolchains(ctx, m, io.Discard)
+		found <- result{tools, err}
+	}()
+	select {
+	case r := <-found:
+		return r.tools, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // waitReady polls a web server until it answers at all (any HTTP status
