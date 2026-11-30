@@ -32,7 +32,8 @@ func TestParseRef(t *testing.T) {
 	if got, err := github.ParseRef("  john/serve\n"); err != nil || got.FullName() != "john/serve" {
 		t.Errorf("ParseRef with spaces = %+v, %v", got, err)
 	}
-	for _, bad := range []string{"", "serve", "john/serve/extra", "john/..", "-john/serve", "john/serve@bad ref", "https://gitlab.com/john/serve"} {
+	for _, bad := range []string{"", "serve", "john/serve/extra", "john/..", "-john/serve", "john/serve@bad ref",
+		"john/serve@..", "john/serve@a/../../b", "john/serve@v1\x00", "john/serve.git.git", "https://gitlab.com/john/serve"} {
 		if _, err := github.ParseRef(bad); err == nil {
 			t.Errorf("ParseRef(%q) succeeded", bad)
 		}
