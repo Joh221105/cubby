@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -188,23 +190,115 @@ func TestUninstallAndCleanWithTheOtherDiskMissing(t *testing.T) {
 	}
 }
 
-// A folder linked to another of Cubby's would have one kind of thing deleted
-// as if it were the other.
+// linkTops replaces Cubby's folders with links, by name, moving what they
+// hold to the links' targets. "OUT" in a target stands for a folder elsewhere,
+// and "ALIAS" for a link to it, as /tmp is one to /private/tmp.
+func linkTops(t *testing.T, root string, links map[string]string) {
+	t.Helper()
+	out := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(out, alias); err != nil {
+		t.Skipf("can't make links here: %v", err)
+	}
+	for _, top := range []string{"apps", "logs", "data", "toolchains", "staging"} {
+		if err := os.MkdirAll(filepath.Join(root, top), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for top, to := range links {
+		to = filepath.FromSlash(strings.NewReplacer("OUT", out, "ALIAS", alias, "ROOT", root).Replace(to))
+		target := to
+		if !filepath.IsAbs(to) {
+			target = filepath.Join(root, to)
+		}
+		path := filepath.Join(root, top)
+		if err := os.MkdirAll(target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.CopyFS(target, os.DirFS(path)); err != nil && !errors.Is(err, fs.ErrExist) {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(to, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A folder linked to another of Cubby's, or into one, would have one kind of
+// thing deleted as if it were the other.
 func TestNothingIsRemovedThroughAFolderLinkedToAnother(t *testing.T) {
 	ctx := context.Background()
-	outside := t.TempDir()
 	for name, links := range map[string]map[string]string{
-		"apps to data":                  {"apps": "data"},
-		"data to apps":                  {"data": "apps"},
-		"logs to data":                  {"logs": "data"},
-		"apps to toolchains":            {"apps": "toolchains"},
-		"apps to the downloads":         {"apps": "staging"},
-		"apps to Cubby's folder":        {"apps": "."},
-		"apps to the folder above":      {"apps": ".."},
-		"apps far above":                {"apps": "../.."},
-		"apps and data to one folder":   {"apps": outside, "data": outside},
-		"apps to data on another disk":  {"apps": "data", "data": outside},
-		"apps through a link elsewhere": {"apps": filepath.Join(outside, "link")},
+		"apps to data":                    {"apps": "data"},
+		"data to apps":                    {"data": "apps"},
+		"logs to data":                    {"logs": "data"},
+		"apps to toolchains":              {"apps": "toolchains"},
+		"apps to the downloads":           {"apps": "staging"},
+		"apps to Cubby's folder":          {"apps": "."},
+		"apps to the folder above":        {"apps": ".."},
+		"apps far above":                  {"apps": "../.."},
+		"apps and data to one folder":     {"apps": "OUT", "data": "OUT"},
+		"one folder by two names":         {"apps": "OUT/x", "data": "ALIAS/x"},
+		"apps through a link elsewhere":   {"apps": "ALIAS/x", "data": "OUT/x"},
+		"logs to an app's data":           {"logs": "data/dev.john.other"},
+		"logs deep in an app's data":      {"logs": "data/dev.john.other/a/b"},
+		"logs in data, absolutely":        {"logs": "ROOT/data/dev.john.other"},
+		"apps in toolchains":              {"apps": "toolchains/node"},
+		"logs in data elsewhere":          {"data": "OUT/data", "logs": "OUT/data/dev.john.other"},
+		"logs in data under another name": {"data": "OUT/data", "logs": "ALIAS/data/dev.john.other"},
+		"data in apps elsewhere":          {"apps": "OUT", "data": "OUT/data"},
+		"data in logs":                    {"data": "logs/dev.john.other"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "far", "above", "Cubby")
+			lib, err := Open(ctx, layout.Layout{Root: root}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = lib.Close() })
+			installTextbook(t, lib)
+			linkTops(t, root, links)
+			notes := []string{filepath.Join(root, "data", textbookID, "notes.txt")}
+			for top := range links {
+				notes = append(notes, filepath.Join(root, top, textbookID, "notes.txt"))
+			}
+			for _, path := range notes {
+				write(t, path, "my notes")
+			}
+
+			if _, err := lib.Uninstall(ctx, textbookID, true); err == nil {
+				t.Error("Uninstall() succeeded")
+			}
+			if _, err := lib.store.App(ctx, textbookID); err != nil {
+				t.Errorf("a refused uninstall still removed the app: %v", err)
+			}
+			for top := range links { // whatever asks for it
+				if top == "data" || top == "logs" || top == "apps" {
+					if err := lib.remove(target{top: top, owner: textbookID}); err == nil {
+						t.Errorf("removing from %s succeeded", top)
+					}
+				}
+			}
+			for _, path := range notes {
+				assertExists(t, path)
+			}
+		})
+	}
+}
+
+// Folders people really move elsewhere work, next to each other or to Cubby's.
+func TestRemovingFromFoldersLinkedElsewhere(t *testing.T) {
+	ctx := context.Background()
+	for name, links := range map[string]map[string]string{
+		"three on another disk": {"apps": "OUT/apps", "logs": "OUT/logs", "data": "OUT/data"},
+		"under another name":    {"apps": "ALIAS/apps", "logs": "ALIAS/logs", "data": "OUT/data"},
+		"names alike":           {"apps": "OUT/data2", "logs": "OUT/data-logs", "data": "OUT/data"},
+		"beside Cubby":          {"apps": "../Cubby apps", "data": "../Cubby data"},
+		"elsewhere in Cubby":    {"logs": "my logs"},
+		"all of one disk":       {"apps": "OUT"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "above", "Cubby")
@@ -214,68 +308,46 @@ func TestNothingIsRemovedThroughAFolderLinkedToAnother(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = lib.Close() })
 			installTextbook(t, lib)
-			for _, top := range []string{"toolchains", "staging"} {
-				if err := os.MkdirAll(filepath.Join(root, top), 0o755); err != nil {
-					t.Fatal(err)
-				}
+			linkTops(t, root, links)
+			if _, err := lib.Uninstall(ctx, textbookID, true); err != nil {
+				t.Error(err)
 			}
-			for top, to := range links {
-				if err := os.Rename(filepath.Join(root, top), filepath.Join(root, top+"-moved")); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(to, filepath.Join(root, top)); err != nil {
-					t.Skipf("can't make links here: %v", err)
-				}
-			}
-			if filepath.Base(links["apps"]) == "link" {
-				_ = os.Remove(links["apps"])
-				if err := os.Symlink(filepath.Join(root, "data"), links["apps"]); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var notes []string
-			for top := range links {
-				notes = append(notes, filepath.Join(root, top, textbookID, "notes.txt"))
-			}
-			notes = append(notes, filepath.Join(root, "data", textbookID, "notes.txt"))
-			for _, path := range notes {
-				write(t, path, "my notes")
-			}
-
-			if _, err := lib.Uninstall(ctx, textbookID, false); err == nil {
-				t.Error("Uninstall() succeeded")
-			}
-			if _, err := lib.store.App(ctx, textbookID); err != nil {
-				t.Errorf("a refused uninstall still removed the app: %v", err)
-			}
-			for _, path := range notes {
-				assertExists(t, path)
+			for _, top := range []string{"apps", "logs", "data"} {
+				assertGone(t, filepath.Join(root, top, textbookID))
 			}
 		})
 	}
 }
 
-// A folder that only shares a disk with Cubby's others is fine.
-func TestRemovingFromAFolderLinkedBesideCubby(t *testing.T) {
+// Disks that ignore case have each folder under many spellings, for Cubby's
+// own folder and for what its folders link to.
+func TestRemovingThroughLinksInAnotherCase(t *testing.T) {
 	ctx := context.Background()
 	parent := t.TempDir()
+	write(t, filepath.Join(parent, "probe"), "")
+	if _, err := os.Stat(filepath.Join(parent, "PROBE")); err != nil {
+		t.Skip("this disk doesn't ignore case")
+	}
 	lib, err := Open(ctx, layout.Layout{Root: filepath.Join(parent, "Cubby")}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = lib.Close() })
+	lib.layout.Root = filepath.Join(parent, "CUBBY")
 	installTextbook(t, lib)
-	beside := filepath.Join(parent, "Cubby apps")
-	if err := os.Rename(filepath.Join(lib.layout.Root, "apps"), beside); err != nil {
-		t.Fatal(err)
+	write(t, filepath.Join(parent, "Cubby", "data", "dev.john.other", textbookID, "notes.txt"), "my notes")
+	linkTops(t, lib.layout.Root, map[string]string{"logs": filepath.Join(parent, "cUBBY", "DATA", "dev.john.other")})
+	if _, err := lib.Uninstall(ctx, textbookID, false); err == nil {
+		t.Error("Uninstall() through a link into data succeeded")
 	}
-	if err := os.Symlink(beside, filepath.Join(lib.layout.Root, "apps")); err != nil {
-		t.Skipf("can't make links here: %v", err)
-	}
-	if _, err := lib.Uninstall(ctx, textbookID, true); err != nil {
+	assertExists(t, filepath.Join(parent, "Cubby", "data", "dev.john.other", textbookID, "notes.txt"))
+
+	linkTops(t, lib.layout.Root, map[string]string{"logs": filepath.Join(parent, "cUBBY", "Logs elsewhere"),
+		"apps": filepath.Join(parent, "cUBBY", "APPS elsewhere")})
+	if _, err := lib.Uninstall(ctx, textbookID, false); err != nil {
 		t.Error(err)
 	}
-	assertGone(t, filepath.Join(beside, textbookID))
+	assertGone(t, lib.layout.App(textbookID))
 }
 
 // Old downloads are cleared on every start, so their folder can't be one of

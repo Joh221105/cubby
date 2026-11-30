@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Joh221105/cubby/internal/store"
@@ -104,8 +105,8 @@ func (lib *Library) remove(t target) error {
 // openTop opens one of the top folders for removing things from it, or
 // returns nil if there's no such folder. People move these to another disk
 // and leave a link behind, so this one link is followed; nothing below it is.
-// It refuses a folder that's also something else of Cubby's: what's removed
-// from a "logs" that links to "data" would be data.
+// It refuses a folder that overlaps another of Cubby's: what's removed from a
+// "logs" that links into "data" would be data.
 func (lib *Library) openTop(name string) (*os.Root, error) {
 	path := filepath.Join(lib.layout.Root, name)
 	top, err := os.OpenRoot(path)
@@ -128,42 +129,68 @@ func (lib *Library) openTop(name string) (*os.Root, error) {
 	return top, nil
 }
 
-// checkTop refuses a top folder, by what its path resolves to, that's also
-// another one, Cubby's folder, or a folder Cubby's is in.
-func (lib *Library) checkTop(name string, top fs.FileInfo) error {
+// checkTop refuses a top folder, given what was opened for it, that overlaps
+// another one (either is the other, or is in it) or holds Cubby's folder.
+func (lib *Library) checkTop(name string, opened fs.FileInfo) error {
 	path := filepath.Join(lib.layout.Root, name)
-	// Folders that can't be reached can't be the one just opened.
-	is := func(p string) bool {
-		info, err := os.Stat(p)
-		return err == nil && os.SameFile(info, top)
+	top, err := foldersTo(path)
+	if err != nil {
+		return fmt.Errorf("Cubby can't tell where %s leads, so it won't delete anything in it: %w", path, err) //nolint:staticcheck // starts with a name
+	}
+	if !os.SameFile(top[0], opened) {
+		return fmt.Errorf("%s was just replaced, so Cubby won't delete anything in it; try again", path)
 	}
 	for _, other := range []string{topApps, topLogs, topData, topToolchains, topStaging} {
-		if p := filepath.Join(lib.layout.Root, other); other != name && is(p) {
-			return fmt.Errorf("%s and %s are the same folder, so Cubby won't delete anything in it; "+
+		if other == name {
+			continue
+		}
+		p := filepath.Join(lib.layout.Root, other)
+		folders, err := foldersTo(p)
+		if err != nil {
+			continue // missing, or on a disk that is, so not where anything is deleted
+		}
+		if among(folders, top[0]) || among(top, folders[0]) {
+			return fmt.Errorf("%s and %s are the same folder, or one is in the other, so Cubby won't delete anything in them; "+
 				"give each a folder of its own", path, p)
 		}
 	}
-	root, err := filepath.Abs(lib.layout.Root)
+	root, err := foldersTo(lib.layout.Root)
 	if err != nil {
 		return err
 	}
-	// Through links or not, every folder it's in counts.
-	roots := []string{root}
-	if resolved, err := filepath.EvalSymlinks(root); err == nil {
-		roots = append(roots, resolved)
-	}
-	for _, p := range roots {
-		for ; ; p = filepath.Dir(p) {
-			if is(p) {
-				return fmt.Errorf("%s leads to %s, which holds all of Cubby's files, so Cubby won't delete anything in it; "+
-					"give it a folder of its own", path, p)
-			}
-			if p == filepath.Dir(p) {
-				break
-			}
-		}
+	if among(root, top[0]) {
+		return fmt.Errorf("%s leads to a folder that holds all of Cubby's files, so Cubby won't delete anything in it; "+
+			"give it a folder of its own", path)
 	}
 	return nil
+}
+
+// foldersTo returns the folder at path, wherever links lead, and every folder
+// it's in.
+func foldersTo(path string) ([]fs.FileInfo, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if path, err = realPath(path); err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	folders := []fs.FileInfo{info}
+	for parent := filepath.Dir(path); parent != path; path, parent = parent, filepath.Dir(parent) {
+		if info, err := os.Stat(parent); err == nil {
+			folders = append(folders, info)
+		}
+	}
+	return folders, nil
+}
+
+// among reports whether a folder is one of folders, under any name.
+func among(folders []fs.FileInfo, folder fs.FileInfo) bool {
+	return slices.ContainsFunc(folders, func(f fs.FileInfo) bool { return os.SameFile(f, folder) })
 }
 
 // removeAll deletes a path in root. Folders made read-only, as some package
