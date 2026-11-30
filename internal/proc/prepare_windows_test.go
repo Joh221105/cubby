@@ -1,6 +1,7 @@
 package proc
 
 import (
+	"os/exec"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -20,5 +21,13 @@ func TestProgramsStartWithoutAConsoleWindow(t *testing.T) {
 	}
 	if cmd.SysProcAttr.CmdLine != line {
 		t.Errorf("CmdLine = %q, want it unchanged from %q", cmd.SysProcAttr.CmdLine, line)
+	}
+}
+
+func TestNoConsole(t *testing.T) {
+	cmd := exec.Command("uv")
+	NoConsole(cmd)
+	if cmd.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW == 0 {
+		t.Error("the program opens a console window")
 	}
 }

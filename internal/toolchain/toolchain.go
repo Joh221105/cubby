@@ -13,13 +13,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
 
 	"github.com/Joh221105/cubby/internal/github/httpclient"
+	"github.com/Joh221105/cubby/internal/proc"
 )
 
 // UVVersion is the uv release Cubby uses to install Python and build venvs.
@@ -95,11 +95,19 @@ func (m *Manager) Env() []string {
 	}
 }
 
-// run runs a toolchain command with Cubby's tool environment, writing its
-// output to log.
-func (m *Manager) run(ctx context.Context, log io.Writer, name string, args ...string) error {
+// command builds a toolchain command with Cubby's tool environment. Like an
+// app, it doesn't see Cubby's GitHub token: installing dependencies can run
+// their build scripts.
+func (m *Manager) command(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), m.Env()...)
+	cmd.Env = append(proc.Environ(), m.Env()...)
+	proc.NoConsole(cmd)
+	return cmd
+}
+
+// run runs a toolchain command, writing its output to log.
+func (m *Manager) run(ctx context.Context, log io.Writer, name string, args ...string) error {
+	cmd := m.command(ctx, name, args...)
 	cmd.Stdout = log
 	cmd.Stderr = log
 	if err := cmd.Run(); err != nil {

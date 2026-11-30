@@ -38,6 +38,10 @@ func actAsUV(log string, args []string) int {
 		return fail(err.Error())
 	}
 	_ = f.Close()
+	// Build backends that install dependencies run in uv's environment.
+	if os.Getenv("CUBBY_GITHUB_TOKEN") != "" {
+		return fail("uv can read Cubby's GitHub token")
+	}
 
 	if os.Getenv("FAKE_UV_FAILS") == args[0] {
 		return fail("no network")
@@ -115,6 +119,26 @@ func TestPython(t *testing.T) {
 	}
 	if got := commands(); !slices.Equal(got, []string{"python install 3.12", "python find 3.12"}) {
 		t.Errorf("ran %q", got)
+	}
+}
+
+// Installing dependencies runs their build scripts, which mustn't see
+// Cubby's GitHub token.
+func TestUVDoesntSeeTheGitHubToken(t *testing.T) {
+	ctx := context.Background()
+	m := New(t.TempDir())
+	fakeUV(t, m)
+	t.Setenv("CUBBY_GITHUB_TOKEN", "s3cret")
+	venv := filepath.Join(t.TempDir(), ".venv")
+	var log bytes.Buffer
+	if _, err := m.Python(ctx, "3.12", &log); err != nil {
+		t.Errorf("Python() = %v, log:\n%s", err, log.String())
+	}
+	if err := m.CreateVenv(ctx, "3.12", venv, &log); err != nil {
+		t.Errorf("CreateVenv() = %v, log:\n%s", err, log.String())
+	}
+	if err := m.InstallRequirements(ctx, venv, "requirements.txt", &log); err != nil {
+		t.Errorf("InstallRequirements() = %v, log:\n%s", err, log.String())
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -81,8 +80,7 @@ func (m *Manager) python(ctx context.Context, version string, log io.Writer) (st
 	}
 
 	var out bytes.Buffer
-	cmd := exec.CommandContext(ctx, uv, "python", "find", version)
-	cmd.Env = append(os.Environ(), m.Env()...)
+	cmd := m.command(ctx, uv, "python", "find", version)
 	cmd.Stdout = &out
 	cmd.Stderr = log
 	if err := cmd.Run(); err != nil {
