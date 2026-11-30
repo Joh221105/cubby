@@ -17,7 +17,7 @@ import (
 
 	"github.com/Joh221105/cubby/internal/github"
 	"github.com/Joh221105/cubby/internal/github/githubtest"
-	"github.com/Joh221105/cubby/internal/github/httpclient"
+	"github.com/Joh221105/cubby/internal/httpclient"
 )
 
 // expired is a saved sign-in that has to be refreshed before it's used.

@@ -13,7 +13,7 @@ import (
 	"strings"
 
 	"github.com/Joh221105/cubby/internal/archive"
-	"github.com/Joh221105/cubby/internal/github/httpclient"
+	"github.com/Joh221105/cubby/internal/httpclient"
 )
 
 // Errors from GitHub that callers explain to the user.

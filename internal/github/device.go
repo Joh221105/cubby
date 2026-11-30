@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Joh221105/cubby/internal/github/httpclient"
+	"github.com/Joh221105/cubby/internal/httpclient"
 )
 
 // ClientID is the Cubby GitHub App's client ID, which is public. Builds set

@@ -11,7 +11,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/Joh221105/cubby/internal/github/httpclient"
+	"github.com/Joh221105/cubby/internal/httpclient"
 )
 
 // fetch downloads url into a temporary file in dir and checks that its

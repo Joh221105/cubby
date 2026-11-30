@@ -18,7 +18,7 @@ import (
 	"runtime"
 	"sync"
 
-	"github.com/Joh221105/cubby/internal/github/httpclient"
+	"github.com/Joh221105/cubby/internal/httpclient"
 	"github.com/Joh221105/cubby/internal/proc"
 )
 
