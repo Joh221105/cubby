@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/Joh221105/cubby/internal/github/httpclient"
 )
 
 // ClientID is the Cubby GitHub App's client ID, which is public. Builds set
@@ -28,8 +31,11 @@ func ConfiguredClientID() string {
 
 // Errors that end a sign-in.
 var (
-	ErrCodeExpired  = errors.New("the sign-in code expired before it was entered; start again")
-	ErrAccessDenied = errors.New("sign-in was canceled on GitHub")
+	// ErrRefreshRejected means GitHub definitely won't renew a sign-in: its
+	// refresh token is used up, expired, or revoked.
+	ErrRefreshRejected = errors.New("GitHub no longer accepts this sign-in")
+	ErrCodeExpired     = errors.New("the sign-in code expired before it was entered; start again")
+	ErrAccessDenied    = errors.New("sign-in was canceled on GitHub")
 )
 
 // DeviceFlow signs a user in with GitHub's device flow: Cubby shows a short
@@ -49,8 +55,11 @@ func NewDeviceFlow(clientID string) *DeviceFlow {
 	if web == "" {
 		web = "https://github.com"
 	}
-	return &DeviceFlow{ClientID: clientID, Web: strings.TrimSuffix(web, "/"), HTTP: http.DefaultClient}
+	return &DeviceFlow{ClientID: clientID, Web: strings.TrimSuffix(web, "/"), HTTP: httpclient.New()}
 }
+
+// maxOAuthAnswer bounds how much of a sign-in answer is read.
+const maxOAuthAnswer = 1 << 20
 
 // DeviceCode is what the user needs to finish signing in on GitHub.
 type DeviceCode struct {
@@ -72,12 +81,19 @@ type Token struct {
 
 // Start asks GitHub for a code for the user to enter.
 func (f *DeviceFlow) Start(ctx context.Context) (DeviceCode, error) {
-	var code DeviceCode
-	err := f.post(ctx, "/login/device/code", url.Values{"client_id": {f.ClientID}}, &code)
-	if err == nil && code.DeviceCode == "" {
+	var resp struct {
+		DeviceCode
+		oauthError
+	}
+	err := f.post(ctx, "/login/device/code", url.Values{"client_id": {f.ClientID}}, &resp)
+	switch {
+	case err != nil:
+	case resp.Code != "":
+		err = resp.err()
+	case resp.DeviceCode.DeviceCode == "":
 		err = errors.New("GitHub didn't return a sign-in code")
 	}
-	return code, err
+	return resp.DeviceCode, err
 }
 
 // Wait polls until the user has entered the code, then returns their token.
@@ -103,9 +119,9 @@ func (f *DeviceFlow) Wait(ctx context.Context, code DeviceCode) (Token, error) {
 		if err != nil {
 			return Token{}, err
 		}
-		switch resp.Error {
+		switch resp.Code {
 		case "":
-			return resp.token(time.Now()), nil
+			return resp.token(time.Now())
 		case "authorization_pending":
 		case "slow_down":
 			interval += 5 * time.Second
@@ -123,7 +139,9 @@ func (f *DeviceFlow) Wait(ctx context.Context, code DeviceCode) (Token, error) {
 }
 
 // Refresh exchanges a refresh token for a new token. GitHub retires the old
-// refresh token, so the caller must keep the new one.
+// refresh token, so the caller must keep the new one. It returns
+// ErrRefreshRejected if GitHub turned the refresh token down, and other
+// errors when trying again later could work.
 func (f *DeviceFlow) Refresh(ctx context.Context, refresh string) (Token, error) {
 	resp, err := f.requestToken(ctx, url.Values{
 		"client_id":     {f.ClientID},
@@ -133,25 +151,37 @@ func (f *DeviceFlow) Refresh(ctx context.Context, refresh string) (Token, error)
 	if err != nil {
 		return Token{}, err
 	}
-	if resp.Error != "" {
+	switch resp.Code {
+	case "":
+		return resp.token(time.Now())
+	case "bad_refresh_token", "invalid_grant":
+		return Token{}, fmt.Errorf("%w (%w)", ErrRefreshRejected, resp.err())
+	default:
 		return Token{}, resp.err()
 	}
-	return resp.token(time.Now()), nil
 }
 
-// tokenResponse is GitHub's answer from the token endpoint. Errors come back
-// with status 200 and an error field.
+// oauthError is the error part of GitHub's OAuth answers. GitHub sends it
+// with status 200; the OAuth standard says 400.
+type oauthError struct {
+	Code        string `json:"error"`
+	Description string `json:"error_description"`
+}
+
+// tokenResponse is GitHub's answer from the token endpoint.
 type tokenResponse struct {
+	oauthError
 	AccessToken           string `json:"access_token"`
 	RefreshToken          string `json:"refresh_token"`
 	ExpiresIn             int    `json:"expires_in"`
 	RefreshTokenExpiresIn int    `json:"refresh_token_expires_in"`
 	Interval              int    `json:"interval"`
-	Error                 string `json:"error"`
-	ErrorDescription      string `json:"error_description"`
 }
 
-func (r tokenResponse) token(now time.Time) Token {
+func (r tokenResponse) token(now time.Time) (Token, error) {
+	if r.AccessToken == "" {
+		return Token{}, errors.New("GitHub's sign-in answer had no token in it")
+	}
 	t := Token{Access: r.AccessToken, Refresh: r.RefreshToken}
 	if r.ExpiresIn > 0 {
 		t.Expiry = now.Add(time.Duration(r.ExpiresIn) * time.Second)
@@ -159,17 +189,17 @@ func (r tokenResponse) token(now time.Time) Token {
 	if r.RefreshTokenExpiresIn > 0 {
 		t.RefreshExpiry = now.Add(time.Duration(r.RefreshTokenExpiresIn) * time.Second)
 	}
-	return t
+	return t, nil
 }
 
-func (r tokenResponse) err() error {
-	if r.Error == "device_flow_disabled" {
+func (e oauthError) err() error {
+	if e.Code == "device_flow_disabled" {
 		return errors.New("GitHub sign-in isn't enabled for Cubby's GitHub App (turn on Device Flow in its settings)")
 	}
-	if r.ErrorDescription != "" {
-		return fmt.Errorf("GitHub sign-in failed: %s", r.ErrorDescription)
+	if e.Description != "" {
+		return fmt.Errorf("GitHub sign-in failed: %s", e.Description)
 	}
-	return fmt.Errorf("GitHub sign-in failed: %s", r.Error)
+	return fmt.Errorf("GitHub sign-in failed: %s", e.Code)
 }
 
 func (f *DeviceFlow) requestToken(ctx context.Context, form url.Values) (tokenResponse, error) {
@@ -194,8 +224,18 @@ func (f *DeviceFlow) post(ctx context.Context, path string, form url.Values, v a
 		return fmt.Errorf("reaching GitHub: %w", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck // read-only
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GitHub sign-in answered %s", resp.Status)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOAuthAnswer))
+	if err != nil {
+		return fmt.Errorf("reading GitHub's sign-in answer: %w", err)
 	}
-	return json.NewDecoder(resp.Body).Decode(v)
+	if resp.StatusCode != http.StatusOK {
+		var failed oauthError
+		if resp.StatusCode != http.StatusBadRequest || json.Unmarshal(body, &failed) != nil || failed.Code == "" {
+			return fmt.Errorf("GitHub sign-in answered %s", resp.Status)
+		}
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		return fmt.Errorf("reading GitHub's sign-in answer: %w", err)
+	}
+	return nil
 }

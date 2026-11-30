@@ -1,6 +1,7 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/Joh221105/cubby/internal/archive"
+	"github.com/Joh221105/cubby/internal/github/httpclient"
 )
 
 // Errors from GitHub that callers explain to the user.
@@ -39,7 +41,18 @@ type Client struct {
 	HTTP *http.Client
 	API  string // e.g. https://api.github.com
 	Auth TokenSource
+	// MaxDownload is the largest source archive to accept, in compressed
+	// bytes; 0 means DefaultMaxDownload.
+	MaxDownload int64
 }
+
+// DefaultMaxDownload leaves room for far larger repositories than apps need,
+// while stopping a download that would never end. What an archive unpacks to
+// is limited separately, by the archive package.
+const DefaultMaxDownload = 1 << 30
+
+// maxAnswer bounds how much of an API answer is read.
+const maxAnswer = 8 << 20
 
 // NewClient returns a client for api.github.com, or for the URL in
 // CUBBY_GITHUB_API_URL, which tests point at a local server.
@@ -48,7 +61,7 @@ func NewClient(auth TokenSource) *Client {
 	if api == "" {
 		api = "https://api.github.com"
 	}
-	return &Client{HTTP: http.DefaultClient, API: strings.TrimSuffix(api, "/"), Auth: auth}
+	return &Client{HTTP: httpclient.New(), API: strings.TrimSuffix(api, "/"), Auth: auth}
 }
 
 // Repository is what Cubby needs to know about a repository.
@@ -126,7 +139,8 @@ func (c *Client) Download(ctx context.Context, r Ref, sha, dst string) (string, 
 		return "", err
 	}
 	defer resp.Body.Close() //nolint:errcheck // read-only; errors surface through extraction
-	if err := archive.ExtractTarGz(resp.Body, dst); err != nil {
+	body := httpclient.Limit(resp.Body, cmp.Or(c.MaxDownload, DefaultMaxDownload))
+	if err := archive.ExtractTarGz(body, dst); err != nil {
 		return "", fmt.Errorf("unpacking %s: %w", r.FullName(), err)
 	}
 	return archive.OnlyChild(dst) // GitHub wraps the files in "<owner>-<repo>-<sha>/"
@@ -147,32 +161,25 @@ func (c *Client) getJSON(ctx context.Context, path string, v any) error {
 		return err
 	}
 	defer resp.Body.Close() //nolint:errcheck // read-only
-	return json.NewDecoder(resp.Body).Decode(v)
+	return json.NewDecoder(httpclient.Limit(resp.Body, maxAnswer)).Decode(v)
 }
 
 // get sends a signed-in request when there's a token, and an anonymous one
 // otherwise. Errors GitHub returns become the package's error values.
 func (c *Client) get(ctx context.Context, path, accept string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.API+path, nil)
+	token, err := c.token(ctx)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "Cubby")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	if accept != "" {
-		req.Header.Set("Accept", accept)
-	}
-	if c.Auth != nil {
-		token, err := c.Auth.Token(ctx)
-		switch {
-		case err == nil:
-			req.Header.Set("Authorization", "Bearer "+token)
-		case !errors.Is(err, ErrNotSignedIn):
-			return nil, err
+	resp, err := c.send(ctx, path, accept, token)
+	if err == nil && resp.StatusCode == http.StatusUnauthorized && token != "" {
+		// Another Cubby process may have refreshed the sign-in since, which
+		// retires the token just used.
+		if again, tokenErr := c.token(ctx); tokenErr == nil && again != token && again != "" {
+			_ = resp.Body.Close() // replaced by the retry's
+			resp, err = c.send(ctx, path, accept, again)
 		}
 	}
-
-	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("reaching GitHub: %w", err)
 	}
@@ -194,4 +201,32 @@ func (c *Client) get(ctx context.Context, path, accept string) (*http.Response, 
 	}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&body) // the message is a nicety
 	return nil, fmt.Errorf("GitHub answered %s: %s", resp.Status, body.Message)
+}
+
+// token is the signed-in user's token, or "" when no one is signed in.
+func (c *Client) token(ctx context.Context) (string, error) {
+	if c.Auth == nil {
+		return "", nil
+	}
+	token, err := c.Auth.Token(ctx)
+	if errors.Is(err, ErrNotSignedIn) {
+		return "", nil
+	}
+	return token, err
+}
+
+func (c *Client) send(ctx context.Context, path, accept, token string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.API+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Cubby")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return c.HTTP.Do(req)
 }

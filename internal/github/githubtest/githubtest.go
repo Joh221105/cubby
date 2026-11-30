@@ -6,6 +6,7 @@ package githubtest
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
@@ -28,6 +29,23 @@ type Server struct {
 	// PendingPolls is how many polls the device flow answers
 	// authorization_pending to before handing out Token.
 	PendingPolls int
+	// SingleUse makes each refresh token work once, as GitHub's do.
+	SingleUse bool
+	// What the token endpoint answers instead of a token: an OAuth error
+	// code (and its interval, for slow_down), or a body of any kind. An
+	// unset TokenStatus is 200, which is what GitHub sends with errors too.
+	TokenStatus   int
+	TokenError    string
+	TokenInterval int
+	TokenBody     string
+	// OnToken is called when the token endpoint gets a request.
+	OnToken func()
+	// CodeError is an OAuth error code to answer device code requests with.
+	CodeError string
+	// ExpiresIn is how many seconds device codes last; 900 if unset.
+	ExpiresIn int
+
+	spent map[string]bool // refresh tokens already used
 }
 
 type repo struct {
@@ -41,7 +59,7 @@ type repo struct {
 
 // New starts a fake GitHub, stopped when the test ends.
 func New(t *testing.T) *Server {
-	s := &Server{repos: map[string]*repo{}}
+	s := &Server{repos: map[string]*repo{}, spent: map[string]bool{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(s.Close)
 	return s
@@ -84,11 +102,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case r.URL.Path == "/login/device/code":
+		if s.CodeError != "" {
+			writeJSON(w, map[string]string{"error": s.CodeError})
+			return
+		}
 		writeJSON(w, map[string]any{"device_code": "dev-code", "user_code": "WDJB-MJHT",
-			"verification_uri": s.URL + "/login/device", "expires_in": 900, "interval": 0})
+			"verification_uri": s.URL + "/login/device", "expires_in": cmp.Or(s.ExpiresIn, 900), "interval": 0})
 	case r.URL.Path == "/login/oauth/access_token":
 		s.token(w, r)
-	case r.URL.Path == "/user" && authed:
+	case r.URL.Path == "/user" && !authed:
+		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+	case r.URL.Path == "/user":
 		writeJSON(w, map[string]string{"login": "friend"})
 	case len(path) >= 3 && path[0] == "repos":
 		s.repoRequest(w, path[1]+"/"+path[2], path[3:], authed)
@@ -122,6 +146,26 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if s.OnToken != nil {
+		s.OnToken()
+	}
+	if s.TokenBody != "" {
+		w.WriteHeader(cmp.Or(s.TokenStatus, http.StatusOK))
+		_, _ = fmt.Fprint(w, s.TokenBody)
+		return
+	}
+	if s.TokenError != "" {
+		w.WriteHeader(cmp.Or(s.TokenStatus, http.StatusOK))
+		writeJSON(w, map[string]any{"error": s.TokenError, "interval": s.TokenInterval})
+		return
+	}
+	if refresh := r.Form.Get("refresh_token"); s.SingleUse && r.Form.Get("grant_type") == "refresh_token" {
+		if s.spent[refresh] {
+			writeJSON(w, map[string]string{"error": "bad_refresh_token"})
+			return
+		}
+		s.spent[refresh] = true
 	}
 	if r.Form.Get("grant_type") == "refresh_token" {
 		writeJSON(w, map[string]any{"access_token": Token, "refresh_token": "ghr_refreshed",
