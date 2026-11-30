@@ -7,12 +7,16 @@ export {
 
 export type {
     App,
+    Cleanup,
     Collection,
     Exit,
     ExportResult,
     ImportResult,
+    Incoming,
+    Reclaimable,
     Review,
     Source,
+    Uninstalled,
     Update,
     VersionInfo,
     VersionRef

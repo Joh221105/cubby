@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"log"
 	"os"
@@ -26,15 +27,9 @@ func main() {
 	}
 
 	library := &LibraryService{}
-	gh := &GitHubService{library: library}
 	app := application.New(application.Options{
 		Name:        "Cubby",
 		Description: "A launcher for your own local-first apps",
-		// Services start in order: GitHub needs the open library.
-		Services: []application.Service{
-			application.NewServiceWithOptions(library, application.ServiceOptions{Route: appFilesRoute}),
-			application.NewService(gh),
-		},
 		// Opening a cubby:// link or a .cubby file while Cubby runs starts a
 		// second copy (on Windows), which hands it over and quits.
 		SingleInstance: &application.SingleInstanceOptions{
@@ -50,12 +45,20 @@ func main() {
 		FileAssociations: []string{bundle.Ext},
 		ShouldQuit:       library.confirmQuit,
 		Assets: application.AssetOptions{
-			Handler: application.AssetFileServerFS(assets),
+			Handler:    application.AssetFileServerFS(assets),
+			Middleware: withContentSecurityPolicy,
 		},
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 	})
+
+	if err := library.openLibrary(context.Background()); err != nil {
+		reportOpenError(app, err)
+		return
+	}
+	app.RegisterService(application.NewServiceWithOptions(library, application.ServiceOptions{Route: appFilesRoute}))
+	app.RegisterService(application.NewService(&GitHubService{library: library}))
 
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:          "Cubby",

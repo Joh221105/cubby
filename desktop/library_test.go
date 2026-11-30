@@ -9,12 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wailsapp/wails/v3/pkg/application"
-
 	"github.com/Joh221105/cubby/internal/layout"
 )
 
-func TestLibraryServiceOpensTheLibraryOnStartup(t *testing.T) {
+func TestLibraryServiceOpensTheLibrary(t *testing.T) {
 	ctx := context.Background()
 	s, root := startService(t)
 
@@ -53,7 +51,7 @@ func startService(t *testing.T) (*LibraryService, string) {
 	root := t.TempDir()
 	t.Setenv(layout.HomeEnv, root)
 	var s LibraryService
-	if err := s.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil {
+	if err := s.openLibrary(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -65,23 +63,8 @@ func startService(t *testing.T) (*LibraryService, string) {
 }
 
 func TestAppFilesServesOnlyImagesFromAnApp(t *testing.T) {
-	ctx := context.Background()
 	s, _ := startService(t)
-	app := t.TempDir()
-	files := map[string]string{
-		"cubby.toml": "schema = 1\n[app]\nid = \"dev.john.site\"\nname = \"Site\"\nversion = \"1.0.0\"\nicon = \"icon.png\"\n" +
-			"[runtime]\nkind = \"static\"\n[launch]\ntype = \"static-site\"\nroot = \".\"\n",
-		"icon.png":   "png bytes",
-		"index.html": "<script>alert(1)</script>",
-	}
-	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(app, name), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if result := s.importFolder(ctx, app); result.Error != "" {
-		t.Fatal(result.Error)
-	}
+	importSite(t, s, "1.0.0")
 
 	for path, want := range map[string]int{
 		"/dev.john.site/icon.png":        http.StatusOK,

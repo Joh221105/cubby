@@ -69,11 +69,26 @@ export function Discard(reviewID: string): $CancellablePromise<void> {
 }
 
 /**
+ * DismissIncoming gives up on an update whose setup failed. The app stays on
+ * its current version, and the failed one stays in its versions list.
+ */
+export function DismissIncoming(appID: string): $CancellablePromise<void> {
+    return $Call.ByID(1976587282, appID);
+}
+
+/**
  * Export asks where to save, then writes the app's current version to a
  * .cubby file there.
  */
 export function Export(appID: string): $CancellablePromise<$models.ExportResult> {
     return $Call.ByID(2615382068, appID);
+}
+
+/**
+ * FreeUpSpace removes what no app needs.
+ */
+export function FreeUpSpace(): $CancellablePromise<$models.CleanupResult> {
+    return $Call.ByID(1875187089);
 }
 
 /**
@@ -118,6 +133,13 @@ export function PrepareFile(path: string): $CancellablePromise<$models.ReviewRes
  */
 export function Readme(appID: string): $CancellablePromise<string> {
     return $Call.ByID(3461468604, appID);
+}
+
+/**
+ * Reclaimable lists what FreeUpSpace would remove, without removing it.
+ */
+export function Reclaimable(): $CancellablePromise<library$0.Cleanup> {
+    return $Call.ByID(1728362973);
 }
 
 /**
@@ -175,6 +197,14 @@ export function Stop(id: string): $CancellablePromise<void> {
  */
 export function TakeOpenRequest(): $CancellablePromise<$models.OpenRequest | null> {
     return $Call.ByID(291988718);
+}
+
+/**
+ * Uninstall removes an app, and its saved data too if deleteData is set. It
+ * returns an error if the app is still in the library.
+ */
+export function Uninstall(appID: string, deleteData: boolean): $CancellablePromise<$models.UninstallResult> {
+    return $Call.ByID(3701070568, appID, deleteData);
 }
 
 /**

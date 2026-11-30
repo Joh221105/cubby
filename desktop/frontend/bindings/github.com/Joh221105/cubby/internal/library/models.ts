@@ -67,10 +67,25 @@ export interface App {
     "accessLost": boolean;
 
     /**
-     * Previous is the version installed before the current one, which a
-     * rollback returns to; nil if there isn't one.
+     * Previous is the working version installed before the current one, which
+     * a rollback returns to; nil if there isn't one.
      */
     "previous"?: VersionRef | null;
+
+    /**
+     * Incoming is the update being set up, or whose setup failed; nil if
+     * there isn't one. Until it's ready, everything else here describes the
+     * current version, which stays playable.
+     */
+    "incoming"?: Incoming | null;
+}
+
+/**
+ * Cleanup is what freeing up space would remove, or has removed.
+ */
+export interface Cleanup {
+    "items": Reclaimable[] | null;
+    "bytes": number;
 }
 
 /**
@@ -132,6 +147,43 @@ export interface ImportResult {
      * Diagnostics are the manifest's errors and warnings.
      */
     "diagnostics": manifest$0.Diagnostics;
+}
+
+/**
+ * Incoming is a version being set up to replace an app's current one.
+ */
+export interface Incoming {
+    "id": number;
+    "version": string;
+
+    /**
+     * Status is StatusInstalling or StatusSetupFailed; RetrySetup retries a
+     * failed one.
+     */
+    "status": Status;
+}
+
+/**
+ * Reclaimable is one thing freeing up space removes.
+ */
+export interface Reclaimable {
+    "kind": string;
+
+    /**
+     * Label describes it, such as "Serve 0.3.0" or "Node 20.18.1".
+     */
+    "label": string;
+    "path": string;
+
+    /**
+     * Bytes is the disk space it takes.
+     */
+    "bytes": number;
+
+    /**
+     * AppID is the app a version, log, or leftover belongs to.
+     */
+    "appId"?: string;
 }
 
 /**
@@ -255,6 +307,25 @@ export enum Status {
     StatusInstalling = "installing",
     StatusSetupFailed = "setup-failed",
 };
+
+/**
+ * Uninstalled reports what an uninstall removed.
+ */
+export interface Uninstalled {
+    "id": string;
+    "name": string;
+
+    /**
+     * Bytes is how much disk space it freed.
+     */
+    "bytes": number;
+
+    /**
+     * DataDir is the app's data folder if it was kept, or "" if it was
+     * deleted or the app had none. Installing the app again picks it up.
+     */
+    "dataDir": string;
+}
 
 /**
  * Update is a newer commit of an installed GitHub app.

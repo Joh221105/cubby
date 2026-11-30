@@ -36,6 +36,15 @@ export interface AddAppResult {
 }
 
 /**
+ * CleanupResult reports what freeing up space removed. Like AddAppResult,
+ * failures come back as Error: what was removed is reported either way.
+ */
+export interface CleanupResult {
+    "removed": library$0.Cleanup;
+    "error": string;
+}
+
+/**
  * ExportResult reports an export. Like AddAppResult, failures come back as
  * Error so the UI can show them.
  */
@@ -95,4 +104,17 @@ export interface SignInCode {
 export interface Status {
     "dataDir": string;
     "schemaVersion": number;
+}
+
+/**
+ * UninstallResult reports an uninstall that removed the app from the library.
+ */
+export interface UninstallResult {
+    "app": library$0.Uninstalled;
+
+    /**
+     * Warning says which of the app's files couldn't be removed yet; empty if
+     * all of them were.
+     */
+    "warning": string;
 }

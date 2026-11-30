@@ -65,9 +65,9 @@ type AddAppResult struct {
 	Error string `json:"error"`
 }
 
-// ServiceStartup opens the library, migrating its database if needed, before
-// the window loads. An error here stops the app from starting.
-func (s *LibraryService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+// openLibrary opens the library, migrating its database if needed. main calls it
+// before Cubby's services start, while it can still show what went wrong.
+func (s *LibraryService) openLibrary(ctx context.Context) error {
 	l, err := layout.Default()
 	if err != nil {
 		return err
@@ -146,8 +146,11 @@ func (s *LibraryService) importFolder(ctx context.Context, path string) AddAppRe
 // browser, if its manifest asks), including when it was already running.
 func (s *LibraryService) Launch(ctx context.Context, id string) error {
 	launched, err := s.lib.Launch(ctx, id)
-	if err != nil || launched.URL == "" {
+	if err != nil {
 		return err
+	}
+	if launched.URL == "" {
+		return nil
 	}
 	switch launched.Open {
 	case manifest.OpenWindow:
