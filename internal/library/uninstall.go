@@ -104,7 +104,8 @@ func uninstallTargets(appID string, deleteData bool) []target {
 
 // removeUninstalled removes an uninstalled app's files, and clears the record
 // that they're to be removed once they're all gone. A record that doesn't
-// name an app is never acted on.
+// name an app is never acted on. It isn't cleared either: Cubby doesn't write
+// those, refusing one costs nothing, and it may mean more to a newer Cubby.
 func (lib *Library) removeUninstalled(ctx context.Context, u store.Uninstall) error {
 	var errs []error
 	for _, t := range uninstallTargets(u.AppID, u.DeleteData) {
