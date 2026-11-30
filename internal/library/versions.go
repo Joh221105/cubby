@@ -92,6 +92,7 @@ func (lib *Library) UseVersion(ctx context.Context, appID string, versionID int6
 		if err := lib.store.SetIncoming(ctx, appID, target.ID); err != nil {
 			return err
 		}
+		lib.dropUpdate(a, target)
 		lib.startSetup(target)
 		lib.notify()
 		return nil
@@ -105,6 +106,21 @@ func (lib *Library) UseVersion(ctx context.Context, appID string, versionID int6
 	lib.mu.Unlock()
 	lib.notify()
 	return nil
+}
+
+// dropUpdate stops offering an update that v, which the app is now being
+// updated to, already is. What else the last check learned still holds.
+func (lib *Library) dropUpdate(a store.App, v store.Version) {
+	ref, ok := trackedRef(a.Current)
+	if !ok {
+		return
+	}
+	lib.mu.Lock()
+	defer lib.mu.Unlock()
+	if state := lib.updates[a.ID]; state.update != nil && isCommit(v, ref, state.update.Commit) {
+		state.update = nil
+		lib.updates[a.ID] = state
+	}
 }
 
 // UpdateFromSource imports an app again from the folder it came from.

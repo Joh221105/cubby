@@ -279,6 +279,53 @@ func TestAnIncomingUpdateIsntOfferedAgain(t *testing.T) {
 	}
 }
 
+// Choosing a failed update again stops offering it, but not a newer one.
+func TestChoosingAFailedUpdateAgainStopsOfferingIt(t *testing.T) {
+	ctx := context.Background()
+	gh := githubtest.New(t)
+	gh.Push("john/textbook", false, "main", "aaaaaaa1", textbookFiles(textbookManifest))
+	lib, _ := openLibrary(t)
+	withGitHub(lib, gh, false)
+	installFromGitHub(t, lib, func() (Review, ImportResult, error) { return lib.PrepareGitHub(ctx, "john/textbook") })
+	gh.Push("john/textbook", false, "main", "bbbbbbb2", filesWithSetup("1.1.0", "exit 3"))
+	installFromGitHub(t, lib, func() (Review, ImportResult, error) { return lib.PrepareUpdate(ctx, textbookID) })
+	waitForSetup(t, lib, textbookID)
+	versions, err := lib.Versions(ctx, textbookID)
+	if err != nil || len(versions) != 2 {
+		t.Fatalf("Versions() = %+v, %v", versions, err)
+	}
+	failed, working := versions[0].ID, versions[1].ID
+	choose := func(id int64) *Update {
+		t.Helper()
+		if err := lib.UseVersion(ctx, textbookID, id); err != nil {
+			t.Fatal(err)
+		}
+		waitForSetup(t, lib, textbookID)
+		app, err := lib.App(ctx, textbookID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return app.Update
+	}
+
+	choose(working) // which drops the failed update, so it's offered again
+	if got := offeredUpdate(t, lib); got != "bbbbbbb2" {
+		t.Fatalf("after dropping it, the update offered is %q", got)
+	}
+	if got := choose(failed); got != nil {
+		t.Errorf("update offered = %+v, though it's the one chosen", got)
+	}
+
+	gh.Push("john/textbook", false, "main", "ccccccc3", textbookFiles(strings.Replace(textbookManifest, "1.0.0", "1.2.0", 1)))
+	choose(working)
+	if got := offeredUpdate(t, lib); got != "ccccccc3" {
+		t.Fatalf("with a newer commit, the update offered is %q", got)
+	}
+	if got := choose(failed); got == nil || got.Commit != "ccccccc3" {
+		t.Errorf("update offered = %+v, want ccccccc3 still", got)
+	}
+}
+
 // The same commit in someone else's repository is another app's.
 func TestAnIncomingVersionFromElsewhereDoesntHideAnUpdate(t *testing.T) {
 	ctx := context.Background()
