@@ -68,7 +68,9 @@ type Version struct {
 
 // RecordImport adds v to the app, adding the app too if it's new. A version
 // with the same app, version number, and content hash is reused, so
-// re-importing unchanged code adds nothing. It reports whether v was new.
+// re-importing unchanged code adds nothing. One imported again from the same
+// GitHub repository takes the new commit and ref, or update checks would
+// offer that commit forever. It reports whether v was new.
 //
 // A version that's ready becomes current. One that still needs setup becomes
 // the app's incoming version, so a working app stays on the version that
@@ -110,6 +112,13 @@ func (s *Store) RecordImport(ctx context.Context, name string, v Version) (Versi
 	case err != nil:
 		return Version{}, false, err
 	default:
+		if existing.Source == SourceGitHub && v.Source == SourceGitHub && strings.EqualFold(existing.Repo, v.Repo) {
+			existing.CommitSHA, existing.SourceRef, existing.Private = v.CommitSHA, v.SourceRef, v.Private
+			if _, err := tx.ExecContext(ctx, `UPDATE versions SET commit_sha = ?, source_ref = ?, source_private = ? WHERE id = ?`,
+				nullString(v.CommitSHA), nullString(v.SourceRef), v.Private, existing.ID); err != nil {
+				return Version{}, false, err
+			}
+		}
 		v = existing
 	}
 
