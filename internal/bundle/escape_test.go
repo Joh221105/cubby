@@ -57,6 +57,9 @@ func TestReadRefusesCubbysOwnFolder(t *testing.T) {
 	}
 }
 
+// Run the fuzz targets with -fuzzminimizetime 20x: minimizing is slow when
+// each run writes files, and would use up the whole -fuzztime.
+
 func FuzzRead(f *testing.F) {
 	f.Add(bundleOf(f, []snapshot.File{file("cubby.toml"), file("site/index.html"), symlink("site/home", "index.html")}))
 	f.Add(bundleOf(f, []snapshot.File{file("../evil")}))
@@ -171,8 +174,8 @@ func assertContained(t *testing.T, parent string) {
 		if err != nil || d.Type()&fs.ModeSymlink == 0 {
 			return err
 		}
-		if real, err := filepath.EvalSymlinks(p); err == nil && real != root && !strings.HasPrefix(real, root+string(filepath.Separator)) {
-			t.Errorf("%s leads to %s, outside the app folder", p, real)
+		if end, err := filepath.EvalSymlinks(p); err == nil && end != root && !strings.HasPrefix(end, root+string(filepath.Separator)) {
+			t.Errorf("%s leads to %s, outside the app folder", p, end)
 		}
 		return nil
 	})

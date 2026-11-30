@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -102,7 +103,7 @@ func TestExtractRecordsExecutablesOnWindows(t *testing.T) {
 	}
 
 	for _, own := range []string{"repo-abc123/.cubby", "repo-abc123/.cubby/files.json"} {
-		withOwn := append(entries, tarEntry{name: own, body: "its own"})
+		withOwn := slices.Concat(entries, []tarEntry{{name: own, body: "its own"}})
 		if err := ExtractTarGz(bytes.NewReader(tarGz(t, withOwn)), filepath.Join(t.TempDir(), "out")); err != nil {
 			t.Errorf("an archive holding %s: %v", own, err)
 		}

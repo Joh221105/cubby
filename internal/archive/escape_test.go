@@ -35,7 +35,7 @@ func TestExtractRefusesChainedLinks(t *testing.T) {
 			if err := ExtractTarGz(bytes.NewReader(tarGz(t, entries)), dst); err == nil {
 				t.Error("extracting succeeded")
 			}
-			assertContained(t, parent, "out")
+			assertContained(t, parent)
 		})
 	}
 }
@@ -65,20 +65,20 @@ func TestExtractKeepsLinksLikeNodes(t *testing.T) {
 	}
 }
 
-// assertContained fails if parent holds anything but the folder allowed, or
-// if a link in that folder leads out of it.
-func assertContained(t *testing.T, parent, allowed string) {
+// assertContained fails if parent holds anything but the folder "out",
+// or if a link in that folder leads out of it.
+func assertContained(t *testing.T, parent string) {
 	t.Helper()
 	entries, err := os.ReadDir(parent)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if e.Name() != allowed {
+		if e.Name() != "out" {
 			t.Errorf("%s was created outside the folder", e.Name())
 		}
 	}
-	root, err := filepath.EvalSymlinks(filepath.Join(parent, allowed))
+	root, err := filepath.EvalSymlinks(filepath.Join(parent, "out"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
@@ -89,8 +89,8 @@ func assertContained(t *testing.T, parent, allowed string) {
 		if err != nil || d.Type()&fs.ModeSymlink == 0 {
 			return err
 		}
-		if real, err := filepath.EvalSymlinks(p); err == nil && real != root && !strings.HasPrefix(real, root+string(filepath.Separator)) {
-			t.Errorf("%s leads to %s, outside the folder", p, real)
+		if end, err := filepath.EvalSymlinks(p); err == nil && end != root && !strings.HasPrefix(end, root+string(filepath.Separator)) {
+			t.Errorf("%s leads to %s, outside the folder", p, end)
 		}
 		return nil
 	})
@@ -98,6 +98,9 @@ func assertContained(t *testing.T, parent, allowed string) {
 		t.Fatal(err)
 	}
 }
+
+// Run the fuzz targets with -fuzzminimizetime 20x: minimizing is slow when
+// each run writes files, and would use up the whole -fuzztime.
 
 func FuzzExtractTarGz(f *testing.F) {
 	for _, entries := range [][]tarEntry{
@@ -115,7 +118,7 @@ func FuzzExtractTarGz(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		parent := t.TempDir()
 		_ = ExtractTarGz(bytes.NewReader(gzipped(t, data)), filepath.Join(parent, "out"))
-		assertContained(t, parent, "out")
+		assertContained(t, parent)
 	})
 }
 
@@ -130,7 +133,7 @@ func FuzzExtractZip(f *testing.F) {
 		}
 		parent := t.TempDir()
 		_ = Extract(file, "x.zip", filepath.Join(parent, "out"))
-		assertContained(t, parent, "out")
+		assertContained(t, parent)
 	})
 }
 
@@ -185,5 +188,5 @@ func TestExtractZipNeverMakesLinks(t *testing.T) {
 	if err := Extract(file, "x.zip", filepath.Join(parent, "out")); err == nil {
 		t.Error("extracting succeeded")
 	}
-	assertContained(t, parent, "out")
+	assertContained(t, parent)
 }
