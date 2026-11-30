@@ -1,15 +1,29 @@
 name: CI
 
+# Pushes run CI on the long-lived branches only; every other branch is covered
+# by its pull request, so a commit is never tested twice. Release runs this
+# workflow too (workflow_call) before it publishes anything.
 on:
   push:
+    branches: [main, m0-foundations]
+  pull_request:
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# github.workflow is the caller's name when Release calls this, so a release
+# never cancels a branch's run.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+env:
+  # The newest patch of the Go version in go.mod, rather than exactly the one
+  # named there, so CI and releases pick up Go's security fixes.
+  GO_VERSION: "1.27.x"
+  NODE_VERSION: "24"
 
 jobs:
   go:
@@ -19,21 +33,34 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version-file: go.mod
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - name: Lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
       - name: Test
         # The race detector needs cgo, which the Windows runner doesn't set up.
-        # CUBBY_NETWORK_TESTS downloads real Node, uv, and Python.
-        run: go test ${{ runner.os == 'macOS' && '-race' || '' }} ./cmd/... ./internal/... ./desktop
+        # CUBBY_NETWORK_TESTS downloads real Node, uv, and Python. The quotes
+        # keep PowerShell from splitting the file name at its dot.
+        run: go test ${{ runner.os == 'macOS' && '-race' || '' }} "-coverprofile=coverage.out" ./cmd/... ./internal/... ./desktop
         env:
           CUBBY_NETWORK_TESTS: "1"
+      - name: Coverage summary
+        shell: bash
+        run: |
+          {
+            echo "### Go coverage on ${RUNNER_OS}"
+            echo
+            .github/scripts/coverage-summary.sh coverage.out
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Build CLI
         run: go build ./cmd/cubby
 
@@ -44,28 +71,125 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: desktop/frontend
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version-file: go.mod
-      - uses: actions/setup-node@v7
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          node-version: 24
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: desktop/frontend/package-lock.json
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      - name: Install the Wails CLI
+        # The version go.mod uses, so the two can't drift apart.
+        shell: bash
+        run: go install "github.com/wailsapp/wails/v3/cmd/wails3@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)"
       - name: Build app
         working-directory: desktop
-        run: |
-          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
-          wails3 build
+        run: wails3 build
       - name: Check generated bindings are committed
         shell: bash
         run: git diff --exit-code -- bindings
+
+  audit:
+    name: Known vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: desktop/frontend/package-lock.json
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+      # govulncheck only reports code the program can reach, which differs by
+      # OS, so it runs for both. Neither needs a C compiler: Windows builds
+      # don't use cgo, and Wails has a cgo-free macOS backend (purego).
+      - name: govulncheck (Windows)
+        run: govulncheck ./cmd/... ./internal/... ./desktop
+        env:
+          GOOS: windows
+          CGO_ENABLED: "0"
+      - name: govulncheck (macOS)
+        if: ${{ !cancelled() }}
+        run: govulncheck -tags purego ./cmd/... ./internal/... ./desktop
+        env:
+          GOOS: darwin
+          CGO_ENABLED: "0"
+      # What ships in the app fails on anything moderate or worse. Build tools
+      # never reach users, so only serious problems in them block work.
+      - name: npm audit (shipped)
+        if: ${{ !cancelled() }}
+        working-directory: desktop/frontend
+        run: npm audit --omit=dev --audit-level=moderate
+      - name: npm audit (everything)
+        if: ${{ !cancelled() }}
+        working-directory: desktop/frontend
+        run: npm audit --audit-level=high
+
+  fuzz:
+    name: Fuzz smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+      - name: Fuzz every target briefly
+        run: .github/scripts/fuzz-smoke.sh
+        env:
+          FUZZTIME: 20s
+      - name: Keep the inputs that failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-failures
+          path: internal/**/testdata/fuzz/**
+          if-no-files-found: ignore
+          retention-days: 14
+
+  repo:
+    name: Workflows and docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Check the workflows
+        # Without shellcheck, so it reports the same on every machine.
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck=
+      - name: Check the links in the docs
+        run: node .github/scripts/check-doc-links.mjs
