@@ -128,21 +128,28 @@ func (s *sysGroup) pids(int) ([]int, error) {
 	if s.job == 0 {
 		return nil, nil
 	}
-	// JOBOBJECT_BASIC_PROCESS_ID_LIST with room for 1024 processes.
-	var list struct {
-		Assigned uint32
-		Listed   uint32
-		Pids     [1024]uintptr
+	// JOBOBJECT_BASIC_PROCESS_ID_LIST: how many processes there are and how
+	// many are listed, as uint32s, and then the list.
+	type counts struct{ assigned, listed uint32 }
+	const word = unsafe.Sizeof(uintptr(0))
+	const header = unsafe.Sizeof(counts{}) / word
+	for room := uintptr(1024); ; room *= 2 {
+		buf := make([]uintptr, header+room)
+		err := windows.QueryInformationJobObject(s.job, windows.JobObjectBasicProcessIdList,
+			uintptr(unsafe.Pointer(&buf[0])), uint32(uintptr(len(buf))*word), nil)
+		if errors.Is(err, windows.ERROR_MORE_DATA) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		listed := (*counts)(unsafe.Pointer(&buf[0])).listed
+		pids := make([]int, listed)
+		for i, pid := range buf[header : header+uintptr(listed)] {
+			pids[i] = int(pid)
+		}
+		return pids, nil
 	}
-	if err := windows.QueryInformationJobObject(s.job, windows.JobObjectBasicProcessIdList,
-		uintptr(unsafe.Pointer(&list)), uint32(unsafe.Sizeof(list)), nil); err != nil {
-		return nil, err
-	}
-	pids := make([]int, list.Listed)
-	for i := range pids {
-		pids[i] = int(list.Pids[i])
-	}
-	return pids, nil
 }
 
 // visibleWindowsOf finds the visible top-level windows belonging to pids.
