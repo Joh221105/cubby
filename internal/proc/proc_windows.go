@@ -34,9 +34,15 @@ type sysGroup struct {
 }
 
 // prepare starts the program suspended, so it can't start any children
-// before attach has put it in the job.
+// before attach has put it in the job, and without a console window, which
+// Windows would otherwise open for a console program because Cubby has no
+// console to share. Its children share its hidden console.
+//
+// CREATE_NO_WINDOW only affects consoles. A windowed app still shows its
+// windows, so terminate can still close them; hiding the program's first
+// window instead (SysProcAttr.HideWindow) would hide the app itself.
 func prepare(attr *syscall.SysProcAttr) {
-	attr.CreationFlags |= windows.CREATE_SUSPENDED
+	attr.CreationFlags |= windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW
 }
 
 func (s *sysGroup) attach(p *os.Process) (err error) {
