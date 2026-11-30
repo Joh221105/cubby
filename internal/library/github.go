@@ -280,13 +280,19 @@ func (lib *Library) explain(err error) error {
 	if !errors.Is(err, github.ErrNotFound) {
 		return err
 	}
-	lib.mu.Lock()
-	signedIn := lib.signedIn != nil && lib.signedIn()
-	lib.mu.Unlock()
-	if signedIn {
+	if lib.isSignedIn() {
 		return fmt.Errorf("%w (%w)", ErrNoAccess, err)
 	}
 	return fmt.Errorf("%w (%w)", ErrNeedsSignIn, err)
+}
+
+// isSignedIn reports whether a GitHub account is signed in. It asks the OS
+// keychain, which can wait on the user, so the lock isn't held meanwhile.
+func (lib *Library) isSignedIn() bool {
+	lib.mu.Lock()
+	signedIn := lib.signedIn
+	lib.mu.Unlock()
+	return signedIn != nil && signedIn()
 }
 
 func newID() (string, error) {
@@ -326,7 +332,8 @@ type updateState struct {
 
 // CheckUpdates asks GitHub whether each app installed from it has a newer
 // commit, and whether the user can still reach it. Apps that can't be
-// checked right now (offline, rate limited) keep their last result.
+// checked right now (offline, rate limited, or private while signed out)
+// keep their last result.
 func (lib *Library) CheckUpdates(ctx context.Context) error {
 	gh, err := lib.client()
 	if err != nil {
@@ -346,6 +353,11 @@ func (lib *Library) CheckUpdates(ctx context.Context) error {
 		var state updateState
 		resolved, err := gh.Resolve(ctx, ref)
 		switch {
+		case errors.Is(err, github.ErrNotFound) && a.Current.Private && !lib.isSignedIn():
+			// GitHub hides private repositories from anyone signed out, so
+			// this says nothing about the user's access.
+			errs = append(errs, fmt.Errorf("checking %s for updates: %w", a.Name, lib.explain(err)))
+			continue
 		case errors.Is(err, github.ErrNotFound):
 			state.accessLost = true
 		case err != nil:
