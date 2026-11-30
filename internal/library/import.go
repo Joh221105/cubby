@@ -113,11 +113,22 @@ func (lib *Library) install(ctx context.Context, src string, m *manifest.Manifes
 	}
 	defer os.RemoveAll(staging) //nolint:errcheck // leftovers in a hidden folder are harmless
 
+	// A link to a folder would otherwise be copied as nothing at all.
+	if info, err := os.Lstat(src); err != nil {
+		return store.Version{}, err
+	} else if !info.IsDir() {
+		if src, err = filepath.EvalSymlinks(src); err != nil {
+			return store.Version{}, err
+		}
+	}
 	files := filepath.Join(staging, "files")
 	exclude := append(slices.Clone(snapshot.DefaultExclude), m.Package.Exclude...)
 	snap, err := snapshot.Copy(src, files, exclude)
 	if err != nil {
 		return store.Version{}, err
+	}
+	if !slices.ContainsFunc(snap.Files, func(f snapshot.File) bool { return f.Path == manifest.FileName }) {
+		return store.Version{}, fmt.Errorf("the copy has no %s; check that [package].exclude doesn't leave it out", manifest.FileName)
 	}
 	// The record of what was copied lets exports leave out setup output.
 	if err := snapshot.WriteIndex(files, snap); err != nil {
@@ -237,7 +248,8 @@ func supported(m *manifest.Manifest) error {
 }
 
 // appFolder returns the absolute app folder for path, which is the folder or
-// the manifest inside it.
+// the manifest inside it. A link to the folder isn't resolved: it's where the
+// user said the app is, and updates follow it wherever it points by then.
 func appFolder(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
