@@ -1,6 +1,7 @@
 // Package archive unpacks .tar.gz and .zip archives safely: an entry that
-// would land outside the destination, through its name or a symlink, is
-// refused rather than written.
+// would land outside the destination, through its name or through symlinks, is
+// refused rather than written, and so is an archive that unpacks to more than
+// DefaultLimits.
 package archive
 
 import (
@@ -12,7 +13,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 )
@@ -30,10 +30,7 @@ func Extract(path, name, dst string) error {
 		defer f.Close() //nolint:errcheck // read-only
 		return ExtractTarGz(f, dst)
 	case strings.HasSuffix(name, ".zip"):
-		if err := os.Mkdir(dst, 0o755); err != nil {
-			return err
-		}
-		return extractZip(path, dst)
+		return extractZip(path, dst, DefaultLimits)
 	}
 	return fmt.Errorf("don't know how to unpack %s", name)
 }
@@ -41,14 +38,20 @@ func Extract(path, name, dst string) error {
 // ExtractTarGz unpacks a gzipped tar stream into dst, which must not exist.
 // Entries that would land outside dst are refused.
 func ExtractTarGz(r io.Reader, dst string) error {
-	if err := os.Mkdir(dst, 0o755); err != nil {
-		return err
-	}
+	return extractTarGz(r, dst, DefaultLimits)
+}
+
+func extractTarGz(r io.Reader, dst string, limits Limits) error {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return err
 	}
-	tr := tar.NewReader(gz)
+	return Unpack(dst, limits, func(f *Folder) error {
+		return unpackTar(tar.NewReader(gz), f)
+	})
+}
+
+func unpackTar(tr *tar.Reader, f *Folder) error {
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -57,22 +60,15 @@ func ExtractTarGz(r io.Reader, dst string) error {
 		if err != nil {
 			return err
 		}
-		target, err := within(dst, hdr.Name)
-		if err != nil {
-			return err
-		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			err = os.MkdirAll(target, 0o755)
+			err = f.Dir(hdr.Name)
 		case tar.TypeReg:
-			err = writeFile(target, tr, fs.FileMode(hdr.Mode).Perm())
+			err = f.File(hdr.Name, tr, fs.FileMode(hdr.Mode).Perm())
 		case tar.TypeSymlink:
-			if _, linkErr := within(dst, path.Join(path.Dir(hdr.Name), hdr.Linkname)); linkErr != nil || path.IsAbs(hdr.Linkname) {
-				return fmt.Errorf("%s links outside the archive", hdr.Name)
-			}
-			if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
-				err = os.Symlink(hdr.Linkname, target)
-			}
+			err = f.Link(hdr.Name, hdr.Linkname)
+		default:
+			err = f.skip(hdr.Size)
 		}
 		if err != nil {
 			return err
@@ -80,56 +76,32 @@ func ExtractTarGz(r io.Reader, dst string) error {
 	}
 }
 
-func extractZip(archive, dst string) error {
+func extractZip(archive, dst string, limits Limits) error {
 	r, err := zip.OpenReader(archive)
 	if err != nil {
 		return err
 	}
 	defer r.Close() //nolint:errcheck // read-only
-	for _, f := range r.File {
-		target, err := within(dst, f.Name)
-		if err != nil {
-			return err
-		}
-		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(target, 0o755); err != nil {
+	return Unpack(dst, limits, func(f *Folder) error {
+		for _, e := range r.File {
+			if err := unpackZipEntry(e, f); err != nil {
 				return err
 			}
-			continue
 		}
-		rc, err := f.Open()
-		if err != nil {
-			return err
-		}
-		err = writeFile(target, rc, f.Mode().Perm()|0o600)
-		if err := errors.Join(err, rc.Close()); err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
-func writeFile(path string, r io.Reader, perm fs.FileMode) (err error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
+func unpackZipEntry(e *zip.File, f *Folder) error {
+	if e.FileInfo().IsDir() {
+		return f.Dir(e.Name)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	rc, err := e.Open()
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-	_, err = io.Copy(f, r)
-	return err
-}
-
-// within joins an archive entry's name onto dst, refusing names that escape
-// it ("../x", "/etc/x").
-func within(dst, name string) (string, error) {
-	rel := path.Clean(strings.ReplaceAll(name, `\`, "/"))
-	if path.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", fmt.Errorf("archive entry %q points outside its folder", name)
-	}
-	return filepath.Join(dst, filepath.FromSlash(rel)), nil
+	err = f.File(e.Name, rc, e.Mode().Perm()|0o600)
+	return errors.Join(err, rc.Close())
 }
 
 // OnlyChild returns the single folder inside dir, or dir itself if it holds
