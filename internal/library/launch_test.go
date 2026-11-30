@@ -2,11 +2,14 @@ package library
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/Joh221105/cubby/internal/store"
 )
 
 // init adds helper modes to the ones TestMain runs.
@@ -78,4 +81,59 @@ func waitForExit(t *testing.T, lib *Library, id string) *Exit {
 		return exit != nil && !lib.IsRunning(id)
 	}, "the launch to end")
 	return exit
+}
+
+// Pressing Stop before a web server answers is a stop, not a crash.
+func TestStoppingAStartingAppIsNotACrash(t *testing.T) {
+	ctx := context.Background()
+	lib, _ := openLibrary(t)
+	// A web server that never listens.
+	if _, err := lib.Import(ctx, helperApp(t, "server", `env = { GAME_MODE = "native" }`, "")); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 { // Launch and watch race to notice the exit
+		launched := make(chan error, 1)
+		go func() {
+			_, err := lib.Launch(ctx, "dev.john.game")
+			launched <- err
+		}()
+		eventually(t, func() bool {
+			lib.mu.Lock()
+			defer lib.mu.Unlock()
+			inst := lib.running["dev.john.game"]
+			return inst != nil && inst.sessionID != 0
+		}, "the app to start")
+		assertStatus(t, lib, "dev.john.game", StatusStarting)
+		if err := lib.Stop("dev.john.game"); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-launched; !errors.Is(err, ErrStopped) {
+			t.Errorf("Launch() error = %v, want ErrStopped", err)
+		}
+		if exit := waitForExit(t, lib, "dev.john.game"); exit.Reason != store.EndStopped {
+			t.Errorf("last exit = %+v, want a stop", exit)
+		}
+		assertStatus(t, lib, "dev.john.game", StatusReady)
+	}
+}
+
+// Once an app has failed its readiness check, pressing Stop while Cubby ends
+// it doesn't hide that.
+func TestEndReason(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		inst    *instance
+		exitErr error
+		want    store.EndReason
+	}{
+		{"quit", &instance{}, nil, store.EndExited},
+		{"crash", &instance{}, errors.New("exit status 1"), store.EndCrashed},
+		{"stop", &instance{stopping: true}, errors.New("signal: terminated"), store.EndStopped},
+		{"never ready", &instance{failed: true}, nil, store.EndCrashed},
+		{"never ready, then stop", &instance{failed: true, stopping: true}, nil, store.EndCrashed},
+	} {
+		if got := tt.inst.endReason(tt.exitErr); got != tt.want {
+			t.Errorf("%s: endReason() = %q, want %q", tt.name, got, tt.want)
+		}
+	}
 }

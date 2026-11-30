@@ -81,6 +81,9 @@ func (i *instance) endReason(exitErr error) store.EndReason {
 	}
 }
 
+// ErrStopped means Stop was pressed before the app was ready.
+var ErrStopped = errors.New("it was stopped before it was ready")
+
 // Launch starts the app's current version and, for a web server, waits until
 // it answers. If the app is already running, Launch returns its URL instead
 // of starting a second copy.
@@ -96,7 +99,12 @@ func (lib *Library) Launch(ctx context.Context, id string) (Launched, error) {
 
 	if err := waitReady(ctx, inst); err != nil {
 		lib.mu.Lock()
-		inst.failed = true
+		// Stopping an app that's still starting is what ended it.
+		if inst.stopping {
+			err = ErrStopped
+		} else {
+			inst.failed = true
+		}
 		lib.mu.Unlock()
 		return Launched{}, errors.Join(fmt.Errorf("launching %s: %w", id, err), inst.Stop())
 	}
