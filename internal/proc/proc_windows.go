@@ -117,6 +117,12 @@ func (s *sysGroup) release() {
 	}
 }
 
+// empty reports whether no process is left in the job.
+func (s *sysGroup) empty(int) bool {
+	pids, err := s.pids(0)
+	return err == nil && len(pids) == 0
+}
+
 // pids lists the processes in the job.
 func (s *sysGroup) pids(int) ([]int, error) {
 	if s.job == 0 {

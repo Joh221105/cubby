@@ -54,6 +54,13 @@ func (s *sysGroup) signal(pid int, sig syscall.Signal) error {
 	return err
 }
 
+// empty reports whether no process in the group can run any more. One that
+// can't be signaled has exited and waits to be reaped, or isn't Cubby's to
+// stop.
+func (s *sysGroup) empty(pid int) bool {
+	return s.released || syscall.Kill(-pid, 0) != nil
+}
+
 func (s *sysGroup) release() {
 	s.released = true
 }

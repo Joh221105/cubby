@@ -5,6 +5,7 @@ package library
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/Joh221105/cubby/internal/store"
 )
@@ -65,5 +67,42 @@ func TestCrashIsRecordedWhenADaemonHoldsStderr(t *testing.T) {
 	}
 	if log := readFile(t, app.LogPath); !strings.Contains(log, "Error: out of cheese") {
 		t.Errorf("log = %q, want the app's stderr", log)
+	}
+}
+
+// An app whose launcher script starts its server and exits is running for as
+// long as the server is, and Stop ends it.
+func TestALauncherScriptsServerKeepsRunning(t *testing.T) {
+	ctx := context.Background()
+	lib, _ := openLibrary(t)
+	src := helperApp(t, "server", `env = { GREETING = "hello" }`, "")
+	script := filepath.Join(src, "launch.sh")
+	write(t, script, "#!/bin/sh\n\"$(dirname \"$0\")/game\" &\n")
+	if err := os.Chmod(script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(src, "cubby.toml")
+	write(t, file, strings.Replace(readFile(t, file), `run = "game"`, `run = "launch.sh"`, 1))
+	if _, err := lib.Import(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+
+	launched, err := lib.Launch(ctx, "dev.john.game")
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(6 * time.Second) // longer than Cubby waits for anything after an exit
+	assertStatus(t, lib, "dev.john.game", StatusRunning)
+	if body := get(t, launched.URL); body != "hello" {
+		t.Errorf("GET %s = %q, want the server's answer", launched.URL, body)
+	}
+	if err := lib.Stop("dev.john.game"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := http.Get(launched.URL); err == nil {
+		t.Error("the server still answers after Stop")
+	}
+	if exit := waitForExit(t, lib, "dev.john.game"); exit.Reason != store.EndStopped {
+		t.Errorf("last exit = %+v, want a stop", exit)
 	}
 }

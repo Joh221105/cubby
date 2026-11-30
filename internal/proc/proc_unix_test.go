@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ func runPlatformHelper(role string) {
 	case "slow-polite": // on SIGTERM, takes a few seconds to leave a note
 		stop := make(chan os.Signal, 1)
 		signal.Notify(stop, syscall.SIGTERM)
+		_ = os.WriteFile(os.Getenv("CUBBY_PROC_TEST_NOTE")+".ready", nil, 0o644)
 		<-stop
 		time.Sleep(3 * time.Second)
 		_ = os.WriteFile(os.Getenv("CUBBY_PROC_TEST_NOTE"), []byte("bye"), 0o644)
@@ -37,6 +39,13 @@ func runPlatformHelper(role string) {
 	case "daemonizer": // starts a child outside the group, and keeps running
 		startEscapedChild()
 		time.Sleep(time.Hour)
+	case "daemonizer-launcher": // starts one child outside the group and one in it, and exits
+		startEscapedChild()
+		child := helper("stubborn")
+		child.Stderr = os.Stderr
+		if err := child.Start(); err != nil {
+			panic(err)
+		}
 	case "daemonizer-quits": // starts a child outside the group, and exits cleanly
 		startEscapedChild()
 	case "daemonizer-crashes": // the same, but fails after complaining on stderr
@@ -103,17 +112,37 @@ func startDaemonizer(t *testing.T, role string, stderr io.Writer) *Group {
 func TestStopReturnsWhenAnEscapedChildHoldsStderr(t *testing.T) {
 	t.Parallel()
 	g := startDaemonizer(t, "daemonizer", io.MultiWriter(io.Discard))
-	stopped := make(chan error, 1)
-	go func() { stopped <- g.Stop() }()
-	select {
-	case err := <-stopped:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(outputDelay + DefaultGrace + 10*time.Second):
-		t.Fatal("Stop is still waiting for a child that left the group")
-	}
+	stopWithin(t, g, DefaultGrace+10*time.Second)
 	assertGone(t, g.Pid(), "the program")
+}
+
+// The same when the program has already exited, and what it left in its group
+// ignores SIGTERM and holds stderr too.
+func TestStopAfterALauncherWithAnEscapedChild(t *testing.T) {
+	t.Parallel()
+	g := startDaemonizer(t, "daemonizer-launcher", io.MultiWriter(io.Discard))
+	time.Sleep(outputDelay + 2*time.Second)
+	pids, err := g.Pids()
+	if err != nil || len(pids) != 1 {
+		t.Fatalf("Pids() = %v, %v; want the child that stayed in the group", pids, err)
+	}
+	stopWithin(t, g, DefaultGrace+10*time.Second)
+	assertGone(t, pids[0], "the child that stayed in the group")
+}
+
+// Stdout and stderr may be the same writer, which is then written to by one
+// goroutine at a time, as with exec.Cmd.
+func TestStdoutAndStderrShareAWriter(t *testing.T) {
+	var out bytes.Buffer
+	cmd := Shell("for i in 1 2 3 4 5; do echo out; echo err >&2; done")
+	cmd.Stdout, cmd.Stderr = &out, &out
+	g, err := Start(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Err(); err != nil || strings.Count(out.String(), "out\nerr\n") != 5 {
+		t.Errorf("Err() = %v, output %q; want out and err five times, in order", err, out.String())
+	}
 }
 
 func TestExitIsReportedWhenAnEscapedChildHoldsStderr(t *testing.T) {
@@ -162,7 +191,15 @@ func TestStopGivesChildrenTheGracePeriod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(500 * time.Millisecond) // let the child install its signal handler
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(note + ".ready"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = g.Stop()
+			t.Fatal("the child didn't install its signal handler")
+		}
+	}
 	if err := g.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -221,4 +258,37 @@ func TestStopWhileTheProgramIsExiting(t *testing.T) {
 			t.Fatalf("Stop() = %v on try %d, want nil", err, i)
 		}
 	}
+}
+
+// Running programs mustn't use up Cubby's file descriptors.
+func TestOutputPipesAreClosed(t *testing.T) {
+	before := openFiles(t)
+	for range 20 {
+		cmd := Shell("echo hi; echo hi >&2")
+		cmd.Stdout, cmd.Stderr = io.MultiWriter(io.Discard), io.MultiWriter(io.Discard)
+		g, err := Start(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	missing := exec.Command(filepath.Join(t.TempDir(), "missing"))
+	missing.Stderr = io.MultiWriter(io.Discard)
+	if _, err := Start(missing); err == nil {
+		t.Fatal("Start of a missing program succeeded")
+	}
+	if after := openFiles(t); after > before+5 {
+		t.Errorf("open files went from %d to %d", before, after)
+	}
+}
+
+func openFiles(t *testing.T) int {
+	t.Helper()
+	files, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		t.Skipf("can't count open files: %v", err)
+	}
+	return len(files)
 }
