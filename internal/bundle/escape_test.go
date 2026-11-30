@@ -69,6 +69,27 @@ func TestReadRefusesBackslashes(t *testing.T) {
 	}
 }
 
+// Such files are refused when they're shared, rather than by everyone they're
+// shared with.
+func TestWriteRefusesBackslashes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows files can't have backslashes in their names")
+	}
+	for _, f := range []snapshot.File{file(`a\b`), symlink("link", `a\b`)} {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, `a\b`), body)
+		var buf bytes.Buffer
+		files := []snapshot.File{f}
+		err := Write(&buf, dir, Header{AppID: "dev.john.textbook", Hash: snapshot.Digest(files), Files: files})
+		if err == nil || !strings.Contains(err.Error(), "backslash") || !strings.Contains(err.Error(), f.Path) {
+			t.Errorf("Write() of %+v = %v, want an error about the backslash", f, err)
+		}
+		if buf.Len() != 0 {
+			t.Errorf("Write() of %+v wrote %d bytes first", f, buf.Len())
+		}
+	}
+}
+
 // Run the fuzz targets with -fuzzminimizetime 20x: minimizing is slow when
 // each run writes files, and would use up the whole -fuzztime.
 

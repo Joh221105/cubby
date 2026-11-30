@@ -52,11 +52,19 @@ type Header struct {
 	Files []snapshot.File `json:"files"`
 }
 
-// Write writes a bundle of the files in dir that snap lists.
+// Write writes a bundle of the files in dir that h lists.
 func Write(w io.Writer, dir string, h Header) (err error) {
 	h.Format = Format
 	if h.Hash != snapshot.Digest(h.Files) {
 		return errors.New("the file list doesn't match its hash")
+	}
+	for _, f := range h.Files { // what Read would refuse
+		switch {
+		case strings.Contains(f.Path, `\`):
+			return fmt.Errorf(`%s can't be shared: its name has a backslash, which Windows takes for a folder; rename it`, f.Path)
+		case f.Kind == snapshot.KindLink && strings.Contains(f.Target, `\`):
+			return fmt.Errorf(`%s can't be shared: it links to %s, whose backslash Windows takes for a folder; rename that`, f.Path, f.Target)
+		}
 	}
 	zw := zip.NewWriter(w)
 	defer func() { err = errors.Join(err, zw.Close()) }()
