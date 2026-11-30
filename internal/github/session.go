@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/zalando/go-keyring"
+
+	"github.com/Joh221105/cubby/internal/layout"
+	"github.com/Joh221105/cubby/internal/lock"
 )
 
 // CredentialStore keeps the signed-in user's token.
@@ -30,9 +33,14 @@ type Session struct {
 	// again, so that checking many apps while GitHub can't be reached
 	// doesn't wait for each; 0 means a few seconds.
 	RetryAfter time.Duration
+	// Lock is a file to lock while the store is checked and then changed, so
+	// that another process sharing the store doesn't change it in between;
+	// "" for none.
+	Lock string
 
 	// mu guards the fields below and makes checking the store and then
-	// changing it one step. It's never held while talking to GitHub.
+	// changing it one step. It's never held while talking to GitHub, or while
+	// waiting for Lock.
 	mu     sync.Mutex
 	flight *refresh // the refresh in progress, if any; a refresh token works only once
 	failed struct {
@@ -69,6 +77,10 @@ const (
 	// give up.
 	refreshTimeout    = 30 * time.Second
 	defaultRetryAfter = 5 * time.Second
+	// lockWait bounds the wait for another process to let go of Lock. Saving
+	// takes it a fraction of a second, unless the keychain asks its user
+	// something first.
+	lockWait = time.Second
 	// After GitHub rejects a refresh token, how long and how often to look
 	// for the sign-in of another process that used it first.
 	settleTime     = 1500 * time.Millisecond
@@ -168,11 +180,27 @@ func (s *Session) recentFailure(t Token) error {
 	return nil
 }
 
+// exclusive locks mu and, so that other processes sharing the store don't
+// change it meanwhile either, Lock. If Lock can't be had, it goes on without:
+// a race that rarely happens is better than not being able to sign out.
+func (s *Session) exclusive() (release func()) {
+	var held *lock.Lock
+	if s.Lock != "" {
+		held, _ = lock.AcquireWithin(context.Background(), s.Lock, lockWait)
+	}
+	s.mu.Lock()
+	return func() {
+		s.mu.Unlock()
+		if held != nil {
+			_ = held.Release() // the OS does when the process ends
+		}
+	}
+}
+
 // keep saves the token that replaces old and returns it for use, unless the
 // user signed out, or in as someone else, during the refresh.
 func (s *Session) keep(old, fresh Token) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.exclusive()()
 	saved, err := s.current()
 	switch {
 	case errors.Is(err, ErrNotSignedIn):
@@ -200,8 +228,12 @@ func (s *Session) afterRejection(rejected Token, cause error) (string, error) {
 // settle looks once for another process's token, giving up on the sign-in
 // if this is the last look.
 func (s *Session) settle(rejected Token, cause error, last bool) (token string, done bool, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if last {
+		defer s.exclusive()()
+	} else { // which changes nothing
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
 	saved, err := s.current()
 	switch {
 	case err != nil: // signed out meanwhile, or the store can't be read
@@ -288,8 +320,7 @@ func (s *Session) SignedIn() bool {
 
 // SignIn saves the token a finished device flow returned.
 func (s *Session) SignIn(t Token) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.exclusive()()
 	err := s.Store.Save(t)
 	if err == nil {
 		s.stored, s.kept = Token{}, Token{}
@@ -299,8 +330,7 @@ func (s *Session) SignIn(t Token) error {
 
 // SignOut forgets the saved token.
 func (s *Session) SignOut() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.exclusive()()
 	return s.Store.Delete()
 }
 
@@ -311,11 +341,13 @@ const TokenEnv = "CUBBY_GITHUB_TOKEN"
 // DefaultSession is the sign-in Cubby uses: the token in TokenEnv if it's
 // set, and otherwise the one saved in the OS keychain.
 func DefaultSession() *Session {
-	var store CredentialStore = DefaultKeychain
+	s := &Session{Flow: NewDeviceFlow(ConfiguredClientID()), Store: DefaultKeychain}
 	if token := os.Getenv(TokenEnv); token != "" {
-		store = envToken(token)
+		s.Store = envToken(token)
+	} else if l, err := layout.Default(); err == nil {
+		s.Lock = l.SignInLock()
 	}
-	return &Session{Flow: NewDeviceFlow(ConfiguredClientID()), Store: store}
+	return s
 }
 
 // envToken is a token from TokenEnv. It can't be replaced or forgotten.

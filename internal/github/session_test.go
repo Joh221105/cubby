@@ -18,6 +18,7 @@ import (
 	"github.com/Joh221105/cubby/internal/github"
 	"github.com/Joh221105/cubby/internal/github/githubtest"
 	"github.com/Joh221105/cubby/internal/httpclient"
+	"github.com/Joh221105/cubby/internal/lock"
 )
 
 // expired is a saved sign-in that has to be refreshed before it's used.
@@ -597,6 +598,134 @@ func TestTwoProcessesRefreshingAtOnceBothStaySignedIn(t *testing.T) {
 	wg.Wait()
 	if saved, err := store.Load(); err != nil || saved.Refresh != "ghr_refreshed" {
 		t.Errorf("saved %+v, %v; want the refreshed sign-in", saved, err)
+	}
+}
+
+// beforeSave is one process's view of a store. The first time it has decided
+// to save something, it first lets another process do something too, for as
+// long as that takes but no more than a while, in case it's made to wait.
+type beforeSave struct {
+	github.CredentialStore
+	once  sync.Once
+	other func()
+}
+
+func (b *beforeSave) Save(t github.Token) error {
+	b.once.Do(func() {
+		done := make(chan struct{})
+		go func() { defer close(done); b.other() }()
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+		}
+	})
+	return b.CredentialStore.Save(t)
+}
+
+// A process that gives up on the sign-in at the moment another saves a new
+// token mustn't put the old one back.
+func TestGivingUpDoesntUndoAnotherProcesssRefresh(t *testing.T) {
+	ctx := testContext(t)
+	arrived, release := make(chan struct{}), make(chan struct{})
+	var requests atomic.Int64
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) > 1 {
+			_, _ = w.Write([]byte(`{"error":"bad_refresh_token"}`))
+			return
+		}
+		close(arrived)
+		<-release
+		_, _ = w.Write([]byte(`{"access_token":"new","refresh_token":"ghr_new","expires_in":28800}`))
+	}))
+	t.Cleanup(gh.Close)
+	shared, path := &memoryStore{}, filepath.Join(t.TempDir(), "github.lock")
+	if err := shared.Save(expired()); err != nil {
+		t.Fatal(err)
+	}
+	process := func(store github.CredentialStore) *github.Session {
+		return &github.Session{Flow: &github.DeviceFlow{ClientID: "Iv1.test", Web: gh.URL, HTTP: http.DefaultClient}, Store: store, Lock: path}
+	}
+	winner := process(shared)
+	won := make(chan error, 1)
+	go func() { _, err := winner.Token(ctx); won <- err }()
+	<-arrived
+	finished := make(chan struct{})
+	loser := process(&beforeSave{CredentialStore: shared, other: func() {
+		close(release)
+		if err := <-won; err != nil {
+			t.Errorf("the winner: Token() = %v", err)
+		}
+		close(finished)
+	}})
+	_, _ = loser.Token(ctx) // it may well give up
+	<-finished
+	for name, s := range map[string]*github.Session{"winner": winner, "loser": loser} {
+		if token, err := s.Token(ctx); err != nil || token != "new" {
+			t.Errorf("the %s afterwards: Token() = %q, %v; want the new token", name, token, err)
+		}
+	}
+}
+
+// Nor can a refresh undo another process's sign-out or sign-in.
+func TestSigningOutOrInElsewhereWhileARefreshIsBeingSavedWins(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*github.Session) error
+		want   string
+	}{
+		"out": {(*github.Session).SignOut, ""},
+		"in":  {func(s *github.Session) error { return s.SignIn(github.Token{Access: "else", Refresh: "ghr_else"}) }, "else"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shared, path := &memoryStore{}, filepath.Join(t.TempDir(), "github.lock")
+			if err := shared.Save(expired()); err != nil {
+				t.Fatal(err)
+			}
+			gh := githubtest.New(t)
+			elsewhere := session(gh, shared)
+			elsewhere.Lock = path
+			finished := make(chan struct{})
+			s := session(gh, &beforeSave{CredentialStore: shared, other: func() {
+				if err := c.change(elsewhere); err != nil {
+					t.Error(err)
+				}
+				close(finished)
+			}})
+			s.Lock = path
+			_, _ = s.Token(testContext(t))
+			<-finished
+			if saved, err := shared.Load(); saved.Access != c.want || (err != nil) != (c.want == "") {
+				t.Errorf("saved %+v, %v; want %q", saved, err, c.want)
+			}
+		})
+	}
+}
+
+// Another process can be stuck holding the lock, such as while the keychain
+// asks its user something, and there may be no lock at all.
+func TestALockThatCantBeHadDoesntStopSigningInOrOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "github.lock")
+	held, err := lock.Acquire(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Release() })
+	for name, path := range map[string]string{"stuck": path, "none": t.TempDir()} {
+		gh := githubtest.New(t)
+		s := session(gh, &memoryStore{})
+		s.Lock = path
+		start := time.Now()
+		if err := s.SignIn(expired()); err != nil {
+			t.Errorf("%s: SignIn() = %v", name, err)
+		}
+		if token, err := s.Token(testContext(t)); err != nil || token != githubtest.Token {
+			t.Errorf("%s: Token() = %q, %v; want the refreshed token", name, token, err)
+		}
+		if err := s.SignOut(); err != nil || s.SignedIn() {
+			t.Errorf("%s: SignOut() = %v (signed in: %v)", name, err, s.SignedIn())
+		}
+		if took := time.Since(start); took > 5*time.Second {
+			t.Errorf("%s: took %v", name, took)
+		}
 	}
 }
 
