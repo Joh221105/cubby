@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Joh221105/cubby/internal/archive"
 	"github.com/Joh221105/cubby/internal/snapshot"
 )
 
@@ -124,26 +125,21 @@ func Read(path, dst string) (Header, error) {
 	if err != nil {
 		return Header{}, err
 	}
-	if err := os.Mkdir(dst, 0o755); err != nil {
-		return Header{}, err
-	}
-	var total int64
-	for _, f := range h.Files {
-		target := filepath.Join(dst, filepath.FromSlash(f.Path))
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return Header{}, err
-		}
-		if f.Kind == snapshot.KindLink {
-			if err := os.Symlink(filepath.FromSlash(f.Target), target); err != nil {
-				return Header{}, err
+	limits := archive.Limits{MaxBytes: MaxSize, MaxEntries: archive.DefaultLimits.MaxEntries}
+	err = archive.Unpack(dst, limits, func(folder *archive.Folder) error {
+		for _, f := range h.Files {
+			if f.Kind == snapshot.KindLink {
+				if err := folder.Link(f.Path, f.Target); err != nil {
+					return err
+				}
+			} else if err := extract(entries[f.Path], folder, f); err != nil {
+				return err
 			}
-			continue
 		}
-		n, err := extract(entries[f.Path], target, f, MaxSize-total)
-		if err != nil {
-			return Header{}, err
-		}
-		total += n
+		return nil
+	})
+	if err != nil {
+		return Header{}, fmt.Errorf("unpacking this .cubby file: %w", err)
 	}
 	return h, nil
 }
@@ -207,8 +203,9 @@ func readHeader(zr *zip.Reader) (Header, map[string]*zip.File, error) {
 
 // checkPath refuses paths and links that would reach outside the app.
 func checkPath(f snapshot.File) error {
-	if f.Path == "" || !filepath.IsLocal(filepath.FromSlash(f.Path)) || path.Clean(f.Path) != f.Path ||
-		strings.HasPrefix(f.Path, ".cubby/") {
+	top, _, _ := strings.Cut(f.Path, "/")
+	if f.Path == "." || !filepath.IsLocal(filepath.FromSlash(f.Path)) || path.Clean(f.Path) != f.Path ||
+		strings.EqualFold(top, ".cubby") {
 		return fmt.Errorf("%w: unsafe path %q", ErrNotABundle, f.Path)
 	}
 	switch f.Kind {
@@ -223,11 +220,11 @@ func checkPath(f snapshot.File) error {
 	return fmt.Errorf("%w: %s has unknown kind %q", ErrNotABundle, f.Path, f.Kind)
 }
 
-// extract writes one file, checking its hash, and returns its size.
-func extract(e *zip.File, target string, f snapshot.File, room int64) (n int64, err error) {
+// extract writes one file into folder, checking its hash.
+func extract(e *zip.File, folder *archive.Folder, f snapshot.File) error {
 	rc, err := e.Open()
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer rc.Close() //nolint:errcheck // read-only
 
@@ -235,22 +232,12 @@ func extract(e *zip.File, target string, f snapshot.File, room int64) (n int64, 
 	if f.Kind == snapshot.KindExec {
 		perm = 0o755
 	}
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { err = errors.Join(err, out.Close()) }()
-
 	sum := sha256.New()
-	n, err = io.Copy(io.MultiWriter(out, sum), io.LimitReader(rc, room+1))
-	if err != nil {
-		return n, err
-	}
-	if n > room {
-		return n, fmt.Errorf("this .cubby file unpacks to more than %d GB", MaxSize>>30)
+	if err := folder.File(f.Path, io.TeeReader(rc, sum), perm); err != nil {
+		return err
 	}
 	if hex.EncodeToString(sum.Sum(nil)) != f.SHA256 {
-		return n, fmt.Errorf("%s in this .cubby file is damaged or was changed", f.Path)
+		return fmt.Errorf("%s is damaged or was changed", f.Path)
 	}
-	return n, nil
+	return nil
 }
