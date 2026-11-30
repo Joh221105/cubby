@@ -24,6 +24,14 @@ func serving(t *testing.T, handler http.HandlerFunc) (*Manager, string) {
 	return m, s.URL
 }
 
+// deadline is when a test that should fail much sooner has failed to.
+func deadline(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 func assertEmpty(t *testing.T, dir string) {
 	t.Helper()
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
@@ -36,7 +44,7 @@ func TestDownloadsAreCapped(t *testing.T) {
 		_, _ = io.WriteString(w, strings.Repeat("x", 1000))
 	})
 	m.maxDownload = 999
-	if _, err := m.fetch(context.Background(), url, "", m.dir); !errors.Is(err, httpclient.ErrTooLarge) {
+	if _, err := m.fetch(deadline(t), url, "", m.dir); !errors.Is(err, httpclient.ErrTooLarge) {
 		t.Errorf("fetch() = %v, want ErrTooLarge", err)
 	}
 	assertEmpty(t, m.dir)
@@ -51,7 +59,7 @@ func TestDownloadsThatStopPartway(t *testing.T) {
 	})
 	t.Cleanup(func() { close(done) })
 	m.client = httpclient.Timeouts{Connect: time.Second, Headers: time.Second, Stall: 100 * time.Millisecond}.Client()
-	if _, err := m.fetch(context.Background(), url, "", m.dir); !errors.Is(err, httpclient.ErrStalled) {
+	if _, err := m.fetch(deadline(t), url, "", m.dir); !errors.Is(err, httpclient.ErrStalled) {
 		t.Errorf("fetch() = %v, want ErrStalled", err)
 	}
 	assertEmpty(t, m.dir)
@@ -62,7 +70,7 @@ func TestDownloadsThatAreCutOff(t *testing.T) {
 		w.Header().Set("Content-Length", "1000")
 		_, _ = io.WriteString(w, "half")
 	})
-	if _, err := m.fetch(context.Background(), url, "", m.dir); !errors.Is(err, io.ErrUnexpectedEOF) {
+	if _, err := m.fetch(deadline(t), url, "", m.dir); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Errorf("fetch() = %v, want an unexpected EOF", err)
 	}
 	assertEmpty(t, m.dir)
@@ -100,7 +108,7 @@ func TestNodeWithABrokenServer(t *testing.T) {
 				}
 				http.NotFound(w, r)
 			})
-			if _, err := m.Node(context.Background(), "24", io.Discard); err == nil || !strings.Contains(err.Error(), c.says) {
+			if _, err := m.Node(deadline(t), "24", io.Discard); err == nil || !strings.Contains(err.Error(), c.says) {
 				t.Errorf("Node() = %v, want it to say %q", err, c.says)
 			}
 		})
@@ -108,7 +116,7 @@ func TestNodeWithABrokenServer(t *testing.T) {
 
 	m, _ := serving(t, nil)
 	m.NodeDist = "http://127.0.0.1:1" // nothing listens there
-	if _, err := m.Node(context.Background(), "24", io.Discard); err == nil || !strings.Contains(err.Error(), "downloading") {
+	if _, err := m.Node(deadline(t), "24", io.Discard); err == nil || !strings.Contains(err.Error(), "downloading") {
 		t.Errorf("Node() offline = %v", err)
 	}
 }

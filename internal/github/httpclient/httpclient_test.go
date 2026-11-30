@@ -28,10 +28,31 @@ func serve(t *testing.T, h func(w http.ResponseWriter, done <-chan struct{})) st
 	return s.URL
 }
 
+// deadline is when a test that should time out much sooner has failed.
+func deadline(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// assertTimeout checks that err is a client's own timeout, not deadline's.
+func assertTimeout(ctx context.Context, t *testing.T, err error) {
+	t.Helper()
+	if ne := net.Error(nil); !errors.As(err, &ne) || !ne.Timeout() || ctx.Err() != nil {
+		t.Errorf("get = %v (deadline: %v), want a timeout of the client's", err, ctx.Err())
+	}
+}
+
 func get(t *testing.T, c *http.Client, url string) (*http.Response, error) {
 	t.Helper()
+	return getContext(deadline(t), t, c, url)
+}
+
+func getContext(ctx context.Context, t *testing.T, c *http.Client, url string) (*http.Response, error) {
+	t.Helper()
 	t.Cleanup(c.CloseIdleConnections)
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,10 +65,9 @@ func get(t *testing.T, c *http.Client, url string) (*http.Response, error) {
 
 func TestAServerThatNeverAnswersTimesOut(t *testing.T) {
 	url := serve(t, func(_ http.ResponseWriter, done <-chan struct{}) { <-done })
-	resp, err := get(t, quick.Client(), url)
-	if ne := net.Error(nil); !errors.As(err, &ne) || !ne.Timeout() {
-		t.Errorf("get = %v, %v; want a timeout", resp, err)
-	}
+	ctx := deadline(t)
+	_, err := getContext(ctx, t, quick.Client(), url)
+	assertTimeout(ctx, t, err)
 }
 
 func TestAServerThatNeverFinishesTheHandshakeTimesOut(t *testing.T) {
@@ -56,10 +76,9 @@ func TestAServerThatNeverFinishesTheHandshakeTimesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = l.Close() })
-	resp, err := get(t, quick.Client(), "https://"+l.Addr().String())
-	if ne := net.Error(nil); !errors.As(err, &ne) || !ne.Timeout() {
-		t.Errorf("get = %v, %v; want a timeout", resp, err)
-	}
+	ctx := deadline(t)
+	_, err = getContext(ctx, t, quick.Client(), "https://"+l.Addr().String())
+	assertTimeout(ctx, t, err)
 }
 
 func TestAResponseThatStopsPartwayFails(t *testing.T) {
@@ -96,11 +115,10 @@ func TestTimeoutsApplyToHTTP2(t *testing.T) {
 	roots.AddCert(s.Certificate())
 	c.Transport.(*stallGuard).next.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 
-	resp, err := get(t, c, s.URL+"/silent")
-	if ne := net.Error(nil); !errors.As(err, &ne) || !ne.Timeout() {
-		t.Errorf("get = %v, %v; want a timeout", resp, err)
-	}
-	resp, err = get(t, c, s.URL+"/stall")
+	ctx := deadline(t)
+	_, err := getContext(ctx, t, c, s.URL+"/silent")
+	assertTimeout(ctx, t, err)
+	resp, err := get(t, c, s.URL+"/stall")
 	if err != nil {
 		t.Fatal(err)
 	}
