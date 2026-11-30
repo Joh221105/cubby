@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -59,13 +60,16 @@ type instance struct {
 	versionID      int64
 	sessionID      int64
 	pid            int
-	port           int
 	processStarted time.Time
 	stderr         *tailLines
 
 	// Web servers start out starting, until they answer at readyURL.
 	readyURL     string
 	readyTimeout time.Duration
+
+	// Set with Library.mu held while being prepared; see claimPort.
+	name string // the app's, for saying which app has a port
+	port int
 
 	// Guarded by Library.mu.
 	starting bool // being prepared, or not yet answering
@@ -280,18 +284,14 @@ func (lib *Library) startTarget(ctx context.Context, inst *instance, dir string,
 // toolchains and Cubby's variables in its environment and its output going
 // to a new log file.
 func (lib *Library) startProcess(ctx context.Context, inst *instance, dir string, m *manifest.Manifest, target manifest.Launch) error {
-	port := target.Port
-	if port == 0 {
-		var err error
-		if port, err = portFor(m.App.ID); err != nil {
-			return err
-		}
-	}
 	tools, err := lib.launchToolchains(ctx, m)
 	if err != nil {
 		return err
 	}
-	env, values, err := lib.environment(m, dir, target, tools, port)
+	if err := lib.claimPort(inst, m.App.ID, m.App.Name, target.Port); err != nil {
+		return err
+	}
+	env, values, err := lib.environment(m, dir, target, tools, inst.port)
 	if err != nil {
 		return err
 	}
@@ -320,13 +320,12 @@ func (lib *Library) startProcess(ctx context.Context, inst *instance, dir string
 	inst.logPath = log.Name()
 	inst.cleanup = func() { _ = log.Close() } // the app has exited; nothing else writes to it
 	inst.pid = group.Pid()
-	inst.port = port
 	inst.processStarted = group.StartedAt()
 	inst.stderr = stderr
 	if target.Type == manifest.LaunchWebServer {
 		// localhost rather than 127.0.0.1: some servers only listen on ::1.
-		inst.url = fmt.Sprintf("http://localhost:%d/", port)
-		inst.readyURL = fmt.Sprintf("http://localhost:%d%s", port, target.Ready.HTTP)
+		inst.url = fmt.Sprintf("http://localhost:%d/", inst.port)
+		inst.readyURL = fmt.Sprintf("http://localhost:%d%s", inst.port, target.Ready.HTTP)
 		inst.readyTimeout = target.Ready.Timeout
 	}
 	return nil
@@ -471,13 +470,71 @@ func preferredPort(appID string) int {
 	return preferredPortBase + int(h.Sum32()%preferredPortRange)
 }
 
-// portFor returns the app's preferred port if it's free, or any free port.
-func portFor(appID string) (int, error) {
-	port := preferredPort(appID)
-	if l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
-		return port, l.Close()
+// claimPort picks the port inst's app gets and records it on inst, so that
+// another app being launched doesn't get it too. That's fixed if it isn't 0,
+// then the app's preferred port, then any free one. A port something already
+// answers on is never used: the answer would pass for the app's own.
+func (lib *Library) claimPort(inst *instance, appID, name string, fixed int) error {
+	if fixed != 0 {
+		if holder := lib.reservePort(inst, name, fixed); holder != nil {
+			return fmt.Errorf("port %d is already in use by %s; stop it first", fixed, holder.name)
+		}
+		if portAnswers(fixed) {
+			return fmt.Errorf("port %d is already in use by another program. "+
+				"Quit that program, or change `port` in the app's cubby.toml, then try again", fixed)
+		}
+		return nil
 	}
-	return freePort()
+
+	if port := preferredPort(appID); portFree(port) && lib.reservePort(inst, name, port) == nil {
+		return nil
+	}
+	for range 10 {
+		port, err := freePort()
+		if err != nil {
+			return err
+		}
+		if !portAnswers(port) && lib.reservePort(inst, name, port) == nil {
+			return nil
+		}
+	}
+	return errors.New("couldn't find a free port")
+}
+
+// reservePort records port on inst, unless another running app has it, in
+// which case reservePort returns that app's instance.
+func (lib *Library) reservePort(inst *instance, name string, port int) *instance {
+	lib.mu.Lock()
+	defer lib.mu.Unlock()
+	for _, other := range lib.running {
+		if other != inst && other.port == port {
+			return other
+		}
+	}
+	inst.name, inst.port = name, port
+	return nil
+}
+
+// portFree reports whether an app could listen on port and be the only one
+// answering.
+func portFree(port int) bool {
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	return err == nil && l.Close() == nil && !portAnswers(port)
+}
+
+// portAnswers reports whether something accepts connections on port at either
+// of localhost's addresses. Being able to listen isn't enough to tell: on
+// macOS, a program listening on every address doesn't stop another from
+// listening on 127.0.0.1.
+func portAnswers(port int) bool {
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 250*time.Millisecond)
+		if err == nil {
+			_ = conn.Close() // nothing was sent
+			return true
+		}
+	}
+	return false
 }
 
 // freePort asks the OS for an unused localhost port. Another program could

@@ -3,9 +3,14 @@ package library
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -140,4 +145,102 @@ func TestEndReason(t *testing.T) {
 			t.Errorf("%s: endReason() = %q, want %q", tt.name, got, tt.want)
 		}
 	}
+}
+
+// An answer from another program's server mustn't pass for the app's own.
+func TestLaunchRefusesAFixedPortThatsTaken(t *testing.T) {
+	ctx := context.Background()
+	lib, _ := openLibrary(t)
+	port := serveElse(t, "tcp", "127.0.0.1:0")
+	src := helperApp(t, "server", fmt.Sprintf("port = %d\nenv = { GAME_MODE = \"native\" }", port), "")
+	if _, err := lib.Import(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := lib.Launch(ctx, "dev.john.game")
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("port %d is already in use", port)) {
+		t.Fatalf("Launch() error = %v, want one saying port %d is already in use", err, port)
+	}
+	app, err := lib.App(ctx, "dev.john.game")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if app.Status != StatusReady || app.LastLaunchedAt != nil {
+		t.Errorf("app = %+v, want it ready and never started", app)
+	}
+}
+
+// Another program can hold an app's preferred port without holding
+// 127.0.0.1, where Cubby's own check listens.
+func TestLaunchAvoidsAPreferredPortThatAnswers(t *testing.T) {
+	for _, host := range []string{"::1", "::", "0.0.0.0"} {
+		t.Run(host, func(t *testing.T) {
+			ctx := context.Background()
+			lib, _ := openLibrary(t)
+			if _, err := lib.Import(ctx, helperApp(t, "server", `env = { GREETING = "hello" }`, "")); err != nil {
+				t.Fatal(err)
+			}
+			network := "tcp6"
+			if host == "0.0.0.0" {
+				network = "tcp4"
+			}
+			port := serveElse(t, network, net.JoinHostPort(host, strconv.Itoa(preferredPort("dev.john.game"))))
+
+			launched, err := lib.Launch(ctx, "dev.john.game")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasSuffix(launched.URL, fmt.Sprintf(":%d/", port)) {
+				t.Errorf("launched on port %d, which another program answers on", port)
+			}
+			if body := get(t, launched.URL); body != "hello" {
+				t.Errorf("GET %s = %q, want the app's own answer", launched.URL, body)
+			}
+		})
+	}
+}
+
+// Two of Cubby's own apps can want the same port before either listens.
+func TestRunningAppsDontShareAPort(t *testing.T) {
+	lib, _ := openLibrary(t)
+	const id = "dev.john.game"
+	first, second := &instance{}, &instance{}
+	if err := lib.claimPort(first, id, "Game", 0); err != nil {
+		t.Fatal(err)
+	}
+	if first.port != preferredPort(id) {
+		t.Skip("another program has the preferred port")
+	}
+	lib.mu.Lock()
+	lib.running[id] = first
+	lib.mu.Unlock()
+	t.Cleanup(func() {
+		lib.mu.Lock()
+		delete(lib.running, id) // it never really ran
+		lib.mu.Unlock()
+	})
+
+	if err := lib.claimPort(second, id, "Other", 0); err != nil || second.port == first.port {
+		t.Errorf("second port = %d, %v; want one other than %d", second.port, err, first.port)
+	}
+	err := lib.claimPort(second, "dev.john.other", "Other", first.port)
+	if err == nil || !strings.Contains(err.Error(), "Game") {
+		t.Errorf("claiming Game's port: error = %v, want one naming Game", err)
+	}
+}
+
+// serveElse runs a server that isn't an app's, until the test ends, and
+// returns its port.
+func serveElse(t *testing.T, network, addr string) int {
+	t.Helper()
+	l, err := net.Listen(network, addr)
+	if err != nil {
+		t.Skipf("couldn't listen on %s: %v", addr, err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "someone else")
+	})}
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return l.Addr().(*net.TCPAddr).Port
 }
