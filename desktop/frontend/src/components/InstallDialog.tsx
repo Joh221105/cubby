@@ -3,6 +3,7 @@ import type { LibraryClient } from "../library/client";
 import type { AddAppOutcome, Diagnostic, GitHubAccount, Review } from "../library/types";
 import { errorMessage } from "../library/useLibrary";
 import { sentence } from "../library/view";
+import { AcceptButton } from "./AcceptButton";
 import { DiagnosticList } from "./DiagnosticList";
 import { Modal } from "./Modal";
 import { ReviewDetails } from "./ReviewDetails";
@@ -28,6 +29,8 @@ type Step =
 /**
  * Installs or updates an app from GitHub or a .cubby file: fetch or unpack
  * it, show exactly what it will run, and install only when the user says so.
+ * It can appear at any time, so no key or click meant for something else may
+ * accept it (see AcceptButton).
  * Signing in happens in place when a private repository needs it, then the
  * fetch is retried.
  */
@@ -141,7 +144,7 @@ export function InstallDialog({
         <>
           <FetchError error={step.error} onSignIn={() => setStep({ kind: "sign-in" })} />
           <div className="modal__actions">
-            <button type="button" className="button button--primary" autoFocus onClick={close}>
+            <button type="button" className="button button--primary" onClick={close}>
               Close
             </button>
           </div>
@@ -152,7 +155,7 @@ export function InstallDialog({
         <>
           <p>{start.kind === "update" ? start.name : "This app"} is up to date.</p>
           <div className="modal__actions">
-            <button type="button" className="button button--primary" autoFocus onClick={close}>
+            <button type="button" className="button button--primary" onClick={close}>
               OK
             </button>
           </div>
@@ -167,15 +170,11 @@ export function InstallDialog({
             <button type="button" className="button" onClick={close} disabled={step.kind === "installing"}>
               Cancel
             </button>
-            <button
-              type="button"
-              className="button button--primary"
-              autoFocus
-              disabled={step.kind === "installing"}
-              onClick={() => void install(step.review)}
-            >
-              {step.kind === "installing" ? "Installing…" : step.review.update ? "Update" : "Install"}
-            </button>
+            <AcceptButton
+              label={step.kind === "installing" ? "Installing…" : step.review.update ? "Update" : "Install"}
+              busy={step.kind === "installing"}
+              onAccept={() => void install(step.review)}
+            />
           </div>
         </>
       )}

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ignoreHeldKeys } from "../dialog";
 import type { AppVersion, LibraryApp } from "../library/types";
 import { formatLastLaunched, versionsLocked } from "../library/view";
 import type { AppPageActions } from "./AppPage";
@@ -64,6 +65,7 @@ function VersionAction({ version, locked, onUse }: { version: AppVersion; locked
       aria-label={failed ? `Set up and use version ${version.version}` : `Use version ${version.version}`}
       aria-describedby={locked ? "versions-note" : undefined}
       disabled={Boolean(locked)}
+      onKeyDown={ignoreHeldKeys}
       onClick={onUse}
     >
       {failed ? "Set up and use" : "Use"}

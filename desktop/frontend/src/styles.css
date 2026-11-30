@@ -1814,8 +1814,13 @@ kbd {
   background: #ff857e;
 }
 
-.modal:focus {
+.modal:focus,
+.review__head h3:focus {
   outline: none;
+}
+
+.button[aria-disabled="true"] {
+  opacity: 0.55;
 }
 
 .uninstall__what,

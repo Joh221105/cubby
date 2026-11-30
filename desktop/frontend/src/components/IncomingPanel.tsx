@@ -1,3 +1,4 @@
+import { ignoreHeldKeys } from "../dialog";
 import type { LibraryApp } from "../library/types";
 import { incomingLabel } from "../library/view";
 import type { AppPageActions } from "./AppPage";
@@ -25,7 +26,12 @@ export function IncomingPanel({ app, actions }: { app: LibraryApp; actions: AppP
       <div className="incoming__actions">
         {failed && (
           <>
-            <button type="button" className="button button--primary" onClick={() => actions.onRetrySetup(app)}>
+            <button
+              type="button"
+              className="button button--primary"
+              onKeyDown={ignoreHeldKeys}
+              onClick={() => actions.onRetrySetup(app)}
+            >
               Retry setup
             </button>
             <button type="button" className="button" onClick={() => actions.onDismissIncoming(app)}>

@@ -80,6 +80,14 @@ export async function press(key: string, options: KeyboardEventInit = {}): Promi
   return event.defaultPrevented;
 }
 
+/** Presses Enter as a browser takes it: on a button it's a click, unless the page handles it. */
+export async function pressEnter(options: KeyboardEventInit = {}): Promise<void> {
+  const el = document.activeElement;
+  if (!(await press("Enter", options)) && el instanceof HTMLButtonElement && !el.disabled) {
+    await act(async () => el.click());
+  }
+}
+
 function nameOf(el: HTMLElement): string {
   const label = el.getAttribute("aria-label") ?? textOf(el.getAttribute("aria-labelledby"));
   if (label) {

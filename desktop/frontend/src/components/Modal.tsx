@@ -1,9 +1,9 @@
 import { useId, useRef, type ReactNode } from "react";
-import { useModal } from "../dialog";
+import { useModal, useSettled } from "../dialog";
 
 /**
  * A centered dialog over the window. Escape or a click outside closes it,
- * unless it's busy.
+ * unless it's busy, or a click comes too soon to be meant for it.
  */
 export function Modal({
   title,
@@ -20,9 +20,10 @@ export function Modal({
   const titleId = useId();
   const dialog = useRef<HTMLDivElement>(null);
   useModal(dialog, { busy, onClose });
+  const settled = useSettled(); // a double click can close one dialog and land outside the next
 
   return (
-    <div className="modal__backdrop" onMouseDown={busy ? undefined : onClose}>
+    <div className="modal__backdrop" onMouseDown={busy || !settled ? undefined : onClose}>
       <div
         ref={dialog}
         className="modal"

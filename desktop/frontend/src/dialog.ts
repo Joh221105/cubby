@@ -1,6 +1,6 @@
 // What dialogs and menus share: keys go to the one on top, and modal dialogs
 // keep focus inside until they close.
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 
 type KeyHandler = (event: KeyboardEvent) => unknown;
 
@@ -31,13 +31,39 @@ export function useKeyLayer(onKey: KeyHandler) {
   }, []);
 }
 
+/** How long something new is up before presses count as meant for it. */
+const MOMENT = 500;
+
+/**
+ * Whether the component has been up for a moment. One dialog can follow
+ * another, and a press meant for the first can land on the second.
+ */
+export function useSettled(): boolean {
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(true), MOMENT);
+    return () => clearTimeout(timer);
+  }, []);
+  return settled;
+}
+
+/**
+ * For buttons that run other people's code: a key held since before the
+ * button had focus doesn't press it.
+ */
+export function ignoreHeldKeys(event: ReactKeyboardEvent) {
+  if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+    event.preventDefault();
+  }
+}
+
 const focusable = "button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex='0']";
 
 /**
  * Makes an element (with tabIndex -1) a modal dialog for the keyboard: it
  * takes focus, at what's marked data-autofocus or else the first control,
  * keeps it, and gives it back when it closes. Escape closes it, unless it's
- * busy; other keys go to onKey.
+ * busy or the key has been held since before; other keys go to onKey.
  */
 export function useModal(
   dialog: RefObject<HTMLElement | null>,
@@ -67,7 +93,7 @@ export function useModal(
 
   useKeyLayer((event) => {
     if (event.key === "Escape") {
-      if (!busy) {
+      if (!busy && !event.repeat) {
         onClose();
       }
     } else if (event.key === "Tab" && dialog.current) {

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { button, click, find, press, render } from "../test/dom";
+import { button, click, find, press, render, wait } from "../test/dom";
 import { Modal } from "./Modal";
 
 function Page({ open, busy, onClose, gone }: { open: boolean; busy?: boolean; onClose: () => void; gone?: boolean }) {
@@ -63,6 +63,21 @@ describe("Modal", () => {
     expect(focused()).toBe(button("First"));
   });
 
+  it("isn't closed by a click too soon, or a key held since before", async () => {
+    const onClose = vi.fn();
+    const clickOutside = () =>
+      act(async () => document.querySelector(".modal__backdrop")?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    await render(<Page open onClose={onClose} />);
+    await clickOutside();
+    await wait(499);
+    await clickOutside();
+    await press("Escape", { repeat: true });
+    expect(onClose).not.toHaveBeenCalled();
+    await wait(1);
+    await clickOutside();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("leaves the keys to one opened on top of it", async () => {
     const under = vi.fn();
     const over = vi.fn();
@@ -100,6 +115,7 @@ describe("Modal", () => {
     const clickOutside = () =>
       act(async () => document.querySelector(".modal__backdrop")?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
     await render(<Page open busy onClose={onClose} />);
+    await wait(500);
     await press("Escape");
     await clickOutside();
     expect(onClose).not.toHaveBeenCalled();

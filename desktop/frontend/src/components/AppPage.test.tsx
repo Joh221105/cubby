@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
+import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { AppVersion, LibraryApp } from "../library/types";
 import { installing, sampleApp, setupFailed } from "../test/apps";
-import { button, click, describedBy, find, findAll, render, text } from "../test/dom";
+import { button, click, describedBy, find, findAll, pressEnter, render, text } from "../test/dom";
 import { AppPage, type AppPageActions } from "./AppPage";
 
 function version(id: number, changes: Partial<AppVersion>): AppVersion {
@@ -113,6 +114,23 @@ describe("an app with an incoming version", () => {
 
     await show({ ...app, accessLost: true }); // the copy is already here, so it still works
     expect(button("Retry setup").disabled).toBe(false);
+  });
+
+  it("isn't retried, and the app isn't started, by a key held since before", async () => {
+    // Such as Enter in the palette, which gives focus back as it closes.
+    const failed = version(2, { version: "1.1.0", setupStatus: "failed" });
+    const actions = await show(sampleApp({ incoming: setupFailed }), [failed, version(1, { current: true })]);
+    for (const [name, action] of [
+      ["Retry setup", actions.onRetrySetup],
+      ["Set up and use version 1.1.0", actions.onUseVersion],
+      ["Play", actions.onPlay],
+    ] as const) {
+      act(() => button(name).focus());
+      await pressEnter({ repeat: true });
+      expect(action).not.toHaveBeenCalled();
+      await pressEnter();
+      expect(action).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("can be retried or dismissed while the app runs", async () => {

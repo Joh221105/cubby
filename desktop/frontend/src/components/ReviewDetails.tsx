@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import type { Review } from "../library/types";
 import { networkLabels } from "../library/view";
 import { VisibilityBadge } from "./badges";
@@ -5,11 +6,15 @@ import { DiagnosticList } from "./DiagnosticList";
 
 /** Who publishes the app and everything it will run, in order. */
 export function ReviewDetails({ review }: { review: Review }) {
+  // Reading starts at the top. Nothing happens if Enter is pressed here.
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus(), []);
+
   return (
     <div className="review">
       <header className="review__head">
         <div>
-          <h3>
+          <h3 ref={heading} tabIndex={-1}>
             {review.name} <span className="review__version">{review.version}</span>
           </h3>
           {review.summary && <p>{review.summary}</p>}

@@ -1,3 +1,4 @@
+import { ignoreHeldKeys } from "../dialog";
 import type { LibraryApp } from "../library/types";
 
 /** The main action for an app, which depends on its status. */
@@ -16,6 +17,7 @@ export function PlayButton({
       type="button"
       className={`play play--${kind} play--${size}`}
       disabled={disabled}
+      onKeyDown={ignoreHeldKeys}
       onClick={(event) => {
         event.stopPropagation(); // don't also open the app page from a card
         onPlay(app);

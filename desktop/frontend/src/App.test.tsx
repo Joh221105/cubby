@@ -2,7 +2,7 @@
 // Whole flows, against the sample library `npm run dev` shows.
 import { act } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { button, click, describedBy, find, findAll, press, render, text, wait } from "./test/dom";
+import { button, click, describedBy, find, findAll, press, pressEnter, render, text, wait } from "./test/dom";
 
 const SETUP_TIME = 4000;
 
@@ -235,6 +235,51 @@ describe("a link opened while something else is open", () => {
     await wait(2000);
     expect(dialogs()).toEqual(["Install from GitHub"]);
     expect(names()).not.toContain("Notes");
+  });
+
+  it("isn't accepted or dropped by keys and clicks meant for the dialog before it", async () => {
+    await open("Notes");
+    const before = names();
+    await click(button("Uninstall…"));
+    await openLink("john/one");
+    act(() => button("Cancel").focus());
+    await pressEnter();
+    expect(dialogs()).toEqual(["Install from GitHub"]);
+    // Enter is still held, and Escape, and the second click of a double click.
+    const keepAtIt = async () => {
+      await pressEnter({ repeat: true });
+      await press("Escape", { repeat: true });
+      await act(async () => document.querySelector(".modal__backdrop")?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    };
+    await keepAtIt();
+    for (let i = 0; i < 30; i++) {
+      await pressEnter({ repeat: true });
+      await press("Escape", { repeat: true });
+      await wait(100);
+    }
+    expect(text()).toContain("github.com/john/one");
+    expect(dialogs()).toEqual(["Install from GitHub"]);
+    expect(names()).toEqual(before);
+
+    await click(button("Install")); // which does it when it's meant
+    await wait(1000);
+    expect(names()).toContain("One");
+    expect(names()).toHaveLength(before.length + 1);
+  });
+
+  it("isn't accepted by Enter from the palette either", async () => {
+    await open();
+    const before = names();
+    await press("k", { metaKey: true });
+    await openLink("john/one");
+    await press("Enter");
+    expect(dialogs()).toEqual(["Install from GitHub"]);
+    for (let i = 0; i < 30; i++) {
+      await pressEnter({ repeat: i % 2 === 0 });
+      await wait(100);
+    }
+    expect(text()).toContain("github.com/john/one");
+    expect(names()).toEqual(before);
   });
 
   it("waits for a screenshot, the palette, and freeing up space", async () => {
