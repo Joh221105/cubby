@@ -208,3 +208,44 @@ func TestCopyListsWhatItCopied(t *testing.T) {
 		t.Errorf("copying the copy = %v, %v; want the same hash", again.Hash, err)
 	}
 }
+
+func TestCopyRefusesLinksThatLeaveThroughOtherLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks on Windows needs extra privileges")
+	}
+	// a/b/up is the app folder itself, so "a/b/up/../.." climbs above it even
+	// though the path alone reads as "a".
+	src := tree(t, map[string]string{"cubby.toml": ""})
+	link(t, "../..", filepath.Join(src, "a", "b", "up"))
+	link(t, "a/b/up/../..", filepath.Join(src, "out"))
+	if _, err := Copy(src, filepath.Join(t.TempDir(), "copy"), nil); err == nil {
+		t.Error("Copy() succeeded")
+	}
+}
+
+func TestInsideRoot(t *testing.T) {
+	for _, tt := range []struct {
+		rel, target string
+		want        bool
+	}{
+		{"Versions/Current", "A", true},
+		{"bin/npm", "../lib/npm.js", true},
+		{"bin/npm", "./npm.js", true},
+		{"a/b/up", "../..", true},
+		{"link", ".", true},
+		{"link", "missing/file", true},
+		{"link", "a//b/", true},
+		{"link", "..", false},
+		{"bin/npm", "../../lib", false},
+		{"bin/npm", "./../../lib", false},
+		{"link", "/etc/hosts", false},
+		{"link", "", false},
+		// Where these lead depends on whether the first name is itself a link.
+		{"link", "a/b/up/../..", false},
+		{"link", "a/../b", false},
+	} {
+		if got := InsideRoot(tt.rel, tt.target); got != tt.want {
+			t.Errorf("InsideRoot(%q, %q) = %v, want %v", tt.rel, tt.target, got, tt.want)
+		}
+	}
+}

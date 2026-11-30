@@ -14,7 +14,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 )
 
 // DefaultExclude is never copied, on top of an app's [package].exclude:
@@ -125,9 +127,9 @@ func copyEntry(src, dst, rel string, entry fs.DirEntry) (*File, error) {
 			return nil, err
 		}
 		if !InsideRoot(rel, target) {
-			return nil, fmt.Errorf("%s is a link to %s, outside the app folder", rel, target)
+			return nil, fmt.Errorf("%s is a link to %s, which leads or could lead outside the app folder", rel, target)
 		}
-		return &File{Path: rel, Kind: KindLink, Target: filepath.ToSlash(target)}, os.Symlink(target, dst)
+		return &File{Path: rel, Kind: KindLink, Target: filepath.ToSlash(target)}, LinkError(rel, os.Symlink(target, dst))
 	case mode.IsRegular():
 		kind := KindFile
 		if mode&0o111 != 0 {
@@ -188,11 +190,39 @@ func excluded(rel string, patterns []string) bool {
 
 // InsideRoot reports whether a symlink at rel pointing to target stays inside
 // the app folder, so the copy doesn't depend on files that won't travel.
+//
+// The target may only go up ("..") before it goes down. Where "a/.." leads
+// depends on whether a is itself a link, so links that are each inside could
+// otherwise climb out together. rel's own folders must be real folders, not
+// links. Then every link's ".." climbs only through those, and no chain of
+// links can leave.
 func InsideRoot(rel, target string) bool {
 	target = filepath.ToSlash(target)
-	if path.IsAbs(target) || filepath.IsAbs(target) {
+	if target == "" || path.IsAbs(target) || filepath.VolumeName(target) != "" {
 		return false
+	}
+	down := false
+	for part := range strings.SplitSeq(target, "/") {
+		switch part {
+		case "", ".":
+		case "..":
+			if down {
+				return false
+			}
+		default:
+			down = true
+		}
 	}
 	resolved := path.Join(path.Dir(rel), target)
 	return resolved != ".." && !strings.HasPrefix(resolved, "../")
+}
+
+// LinkError explains why the symlink at rel couldn't be created.
+func LinkError(rel string, err error) error {
+	const privilegeNotHeld = syscall.Errno(1314) // ERROR_PRIVILEGE_NOT_HELD
+	if runtime.GOOS == "windows" && errors.Is(err, privilegeNotHeld) {
+		return fmt.Errorf("%s is a link, and Windows only lets Cubby create links when Developer Mode is on "+
+			"(Settings > System > For developers); turn it on and try again", rel)
+	}
+	return err
 }
