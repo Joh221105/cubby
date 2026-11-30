@@ -101,7 +101,7 @@ var untilNeeded = map[bool]string{
 // A failed setup says how to try again, and doing that does: for an update,
 // and for a first install, which has nothing to update to.
 func TestRetryingAFailedSetupFromTheTerminal(t *testing.T) {
-	const retry = "cubby update dev.john.textbook"
+	const retry = "cubby update --retry dev.john.textbook"
 	for name, update := range map[string]bool{"an update": true, "a first install": false} {
 		t.Run(name, func(t *testing.T) {
 			gh := fakeGitHub(t, false)
@@ -121,10 +121,7 @@ func TestRetryingAFailedSetupFromTheTerminal(t *testing.T) {
 				}
 				args = []string{"update", "-y", "dev.john.textbook"}
 			}
-			needed := filepath.Join(os.Getenv(layout.HomeEnv), "data", "dev.john.textbook", "needed")
-			if err := errors.Join(os.MkdirAll(filepath.Dir(needed), 0o755), os.WriteFile(needed, nil, 0o644)); err != nil {
-				t.Fatal(err)
-			}
+			need(t)
 			if code, stdout, stderr := run(t, args...); code != 0 || !strings.Contains(stdout, "is on version 1.1.0") {
 				t.Errorf("retry: exit %d, stdout:\n%s\nstderr %q", code, stdout, stderr)
 			}
@@ -146,17 +143,156 @@ func TestRetryingAFilesSetupFromTheTerminal(t *testing.T) {
 		t.Fatalf("export: %s%s", stdout, stderr)
 	}
 	t.Setenv(layout.HomeEnv, t.TempDir()) // another machine
-	if code, stdout, _ := run(t, "import", "-y", file); code != 1 || !strings.Contains(stdout, "cubby update dev.john.textbook") {
+	if code, stdout, _ := run(t, "import", "-y", file); code != 1 || !strings.Contains(stdout, "cubby update --retry dev.john.textbook") {
 		t.Errorf("import: exit %d, stdout:\n%s", code, stdout)
 	}
-	needed := filepath.Join(os.Getenv(layout.HomeEnv), "data", "dev.john.textbook", "needed")
-	if err := errors.Join(os.MkdirAll(filepath.Dir(needed), 0o755), os.WriteFile(needed, nil, 0o644)); err != nil {
-		t.Fatal(err)
-	}
+	need(t)
 	if code, stdout, stderr := run(t, "update", "dev.john.textbook"); code != 0 || !strings.Contains(stdout, "Ready") {
 		t.Errorf("retry: exit %d, stdout:\n%s\nstderr %q", code, stdout, stderr)
 	}
 	if code, _, stderr := run(t, "update", "dev.john.textbook"); code != 1 || !strings.Contains(stderr, "didn't come from a folder") {
 		t.Errorf("with nothing to retry: exit %d, stderr %q", code, stderr)
+	}
+}
+
+// failedFileOverFolder is the textbook from a folder, with an update from a
+// .cubby file whose setup failed. It returns the folder.
+func failedFileOverFolder(t *testing.T) string {
+	t.Helper()
+	t.Setenv(layout.HomeEnv, t.TempDir())
+	run(t, "import", appFolder(t, setupApp("2.0.0", untilNeeded)["cubby.toml"], "run"))
+	file := filepath.Join(t.TempDir(), "textbook.cubby")
+	if code, stdout, stderr := run(t, "export", "dev.john.textbook", "-o", file); code != 0 {
+		t.Fatalf("export: %s%s", stdout, stderr)
+	}
+	t.Setenv(layout.HomeEnv, t.TempDir())
+	dir := appFolder(t, validManifest, "site/index.html")
+	if code, stdout, stderr := run(t, "import", dir); code != 0 {
+		t.Fatalf("import: %s%s", stdout, stderr)
+	}
+	if code, stdout, _ := run(t, "import", "-y", file); code != 1 || !strings.Contains(stdout, "cubby update --retry dev.john.textbook") {
+		t.Fatalf("failed update: exit %d, stdout:\n%s", code, stdout)
+	}
+	return dir
+}
+
+func need(t *testing.T) {
+	t.Helper()
+	needed := filepath.Join(os.Getenv(layout.HomeEnv), "data", "dev.john.textbook", "needed")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(needed), 0o755), os.WriteFile(needed, nil, 0o644)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setVersion(t *testing.T, dir, manifest, version string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "cubby.toml"),
+		[]byte(strings.Replace(manifest, `version = "1.0.0"`, `version = "`+version+`"`, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The failed update isn't from where the app's updates come from.
+func TestRetryingAnUpdateFromAnotherSource(t *testing.T) {
+	const id = "dev.john.textbook"
+	for _, args := range [][]string{{"update", id}, {"update", "--retry", id}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			failedFileOverFolder(t) // the folder is unchanged
+			for range 2 {
+				if code, stdout, stderr := run(t, args...); code != 1 || !strings.Contains(stdout, "Setup failed, so Interactive Textbook stays on version 1.0.0") {
+					t.Errorf("retry: exit %d, stdout:\n%s\nstderr %q", code, stdout, stderr)
+				}
+			}
+			need(t)
+			if code, stdout, stderr := run(t, args...); code != 0 || !strings.Contains(stdout, "is on version 2.0.0") {
+				t.Errorf("retry: exit %d, stdout:\n%s\nstderr %q", code, stdout, stderr)
+			}
+			if code, _, stderr := run(t, "update", "--retry", id); code != 1 || !strings.Contains(stderr, "hasn't failed") {
+				t.Errorf("with nothing to retry: exit %d, stderr %q", code, stderr)
+			}
+		})
+	}
+
+	t.Run("with something newer", func(t *testing.T) {
+		dir := failedFileOverFolder(t)
+		setVersion(t, dir, validManifest, "1.1.0")
+		need(t)
+		if code, stdout, stderr := run(t, "update", "--retry", id); code != 0 || !strings.Contains(stdout, "is on version 2.0.0") {
+			t.Errorf("retry: exit %d, stdout:\n%s\nstderr %q", code, stdout, stderr)
+		}
+
+		dir = failedFileOverFolder(t)
+		setVersion(t, dir, validManifest, "1.1.0")
+		code, stdout, stderr := run(t, "update", id)
+		if code != 0 || !strings.Contains(stdout, "Updated Interactive Textbook 1.1.0") || !strings.Contains(stdout, "cubby rollback "+id+" 2.0.0") {
+			t.Errorf("update: exit %d, stdout:\n%s\nstderr %q; want the failed version mentioned", code, stdout, stderr)
+		}
+		need(t)
+		if code, stdout, stderr := run(t, "rollback", id, "2.0.0"); code != 0 || !strings.Contains(stdout, "is on version 2.0.0") {
+			t.Errorf("going back to it: exit %d, stdout:\n%s\nstderr %q", code, stdout, stderr)
+		}
+	})
+}
+
+// A rollback whose setup failed isn't an update.
+func TestUpdatingAfterAFailedRollback(t *testing.T) {
+	const id, again = "dev.john.textbook", "cubby rollback dev.john.textbook 1.0.0"
+	installs := map[string]func(t *testing.T){
+		"folder": func(t *testing.T) {
+			t.Setenv(layout.HomeEnv, t.TempDir())
+			dir := appFolder(t, setupApp("1.0.0", untilNeeded)["cubby.toml"], "run")
+			run(t, "import", dir)
+			setVersion(t, dir, validManifest, "1.1.0")
+			if err := errors.Join(os.Mkdir(filepath.Join(dir, "site"), 0o755),
+				os.WriteFile(filepath.Join(dir, "site", "index.html"), nil, 0o644)); err != nil {
+				t.Fatal(err)
+			}
+			if code, stdout, stderr := run(t, "import", dir); code != 0 {
+				t.Fatalf("import: %s%s", stdout, stderr)
+			}
+		},
+		"github": func(t *testing.T) {
+			gh := fakeGitHub(t, false)
+			gh.Push("john/textbook", false, "main", "bbbbbbb2", setupApp("1.0.0", untilNeeded))
+			run(t, "import", "-y", "github:john/textbook")
+			gh.Push("john/textbook", false, "main", "ccccccc3", map[string]string{"site/index.html": "",
+				"cubby.toml": strings.Replace(validManifest, `version = "1.0.0"`, `version = "1.1.0"`, 1)})
+			if code, stdout, stderr := run(t, "update", "-y", id); code != 0 {
+				t.Fatalf("update: %s%s", stdout, stderr)
+			}
+		},
+		"file": func(t *testing.T) {
+			t.Setenv(layout.HomeEnv, t.TempDir())
+			dir := appFolder(t, strings.Replace(validManifest, `version = "1.0.0"`, `version = "1.1.0"`, 1), "site/index.html")
+			run(t, "import", dir)
+			file := filepath.Join(t.TempDir(), "textbook.cubby")
+			run(t, "export", id, "-o", file)
+			t.Setenv(layout.HomeEnv, t.TempDir())
+			run(t, "import", appFolder(t, setupApp("1.0.0", untilNeeded)["cubby.toml"], "run"))
+			if code, stdout, stderr := run(t, "import", "-y", file); code != 0 {
+				t.Fatalf("import: %s%s", stdout, stderr)
+			}
+		},
+	}
+	for name, install := range installs {
+		t.Run(name, func(t *testing.T) {
+			install(t)
+			if code, stdout, _ := run(t, "rollback", id, "1.0.0"); code != 1 || !strings.Contains(stdout, again) || strings.Contains(stdout, "--retry") {
+				t.Errorf("failed rollback: exit %d, stdout:\n%s", code, stdout)
+			}
+			need(t) // so that trying again would work
+			for _, args := range [][]string{{"update", "-y", id}, {"update", "--retry", id}} {
+				_, stdout, stderr := run(t, args...)
+				if !strings.Contains(stdout+stderr, again) {
+					t.Errorf("%v doesn't say how to retry the rollback:\n%s%s", args, stdout, stderr)
+				}
+				if _, stdout, _ := run(t, "versions", id); !strings.HasPrefix(stdout, "1.1.0") || !strings.Contains(strings.Split(stdout, "\n")[0], "current") {
+					t.Errorf("after %v:\n%s", args, stdout)
+				}
+			}
+			if code, stdout, stderr := run(t, "rollback", id, "1.0.0"); code != 0 || !strings.Contains(stdout, "on version 1.0.0") {
+				t.Errorf("retried rollback: exit %d, stdout:\n%s\nstderr %q", code, stdout, stderr)
+			}
+		})
 	}
 }

@@ -77,11 +77,13 @@ func waitForSetup(cmd *cobra.Command, lib *library.Library, id string) error {
 	}
 	switch {
 	case app.Incoming != nil:
+		retry, _, retryErr := retryCommand(cmd, lib, app)
 		_, err = fmt.Fprintf(out, "Setup failed, so %s stays on version %s; see the newest log in %s\n"+
-			"To try again, run: cubby update %s\n", app.Name, app.Version, logs, id)
+			"To try again, run: %s\n", app.Name, app.Version, logs, retry)
+		err = errors.Join(err, retryErr)
 		return errors.Join(err, errReported)
 	case app.Status == library.StatusSetupFailed:
-		_, err = fmt.Fprintf(out, "Setup failed; see the newest log in %s\nTo try again, run: cubby update %s\n", logs, id)
+		_, err = fmt.Fprintf(out, "Setup failed; see the newest log in %s\nTo try again, run: cubby update --retry %s\n", logs, id)
 		return errors.Join(err, errReported)
 	}
 	_, err = fmt.Fprintf(out, "Ready: %s is on version %s\n", app.Name, app.Version)
