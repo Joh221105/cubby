@@ -19,6 +19,7 @@ func TestExtractRefusesChainedLinks(t *testing.T) {
 	for name, entries := range map[string][]tarEntry{
 		// On disk a/b is b, so its ".." is the folder above.
 		"a file through links": {{name: "a", link: "."}, {name: "a/b", link: ".."}, {name: "a/b/evil", body: "x"}},
+		"links in links":       {{name: "a", link: "."}, {name: "a/b", link: ".."}},
 		"a file through one link": {{name: "dir/keep", body: "x"}, {name: "a", link: "dir"},
 			{name: "a/evil", body: "x"}},
 		"a file before its link":   {{name: "a/evil", body: "x"}, {name: "a", link: "dir"}},

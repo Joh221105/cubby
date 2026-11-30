@@ -39,6 +39,7 @@ func TestReadRefusesChainedLinks(t *testing.T) {
 var chained = map[string][]snapshot.File{
 	// On disk a/b is b, so its ".." is the folder above the app.
 	"a file through links":     {symlink("a", "."), symlink("a/b", ".."), file("a/b/evil")},
+	"links in links":           {symlink("a", "."), symlink("a/b", "..")},
 	"a file through one link":  {file("dir/keep"), symlink("a", "dir"), file("a/evil")},
 	"a file before its link":   {file("a/evil"), symlink("a", "dir")},
 	"another case of its link": {symlink("A", "."), symlink("a/B", ".."), file("a/b/evil")},
