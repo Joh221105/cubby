@@ -1,0 +1,41 @@
+{
+ "counts": {
+  "direct / in a source file": 48,
+  "direct / in any other file": 6,
+  "direct / labeled": 151,
+  "script / in a source file": 2,
+  "script / in any other file": 0,
+  "script / labeled": 92
+ },
+ "non_source_files": [
+  [
+   "trivy.json",
+   1
+  ],
+  [
+   "demo_flow_test.dart",
+   1
+  ],
+  [
+   "pyproject.toml",
+   1
+  ],
+  [
+   "crear_base_datos.sql",
+   1
+  ],
+  [
+   "config.yaml",
+   1
+  ],
+  [
+   "DesktopHost.cs",
+   1
+  ],
+  [
+   "sources.example.yaml",
+   1
+  ]
+ ],
+ "splits": "train, dev"
+}

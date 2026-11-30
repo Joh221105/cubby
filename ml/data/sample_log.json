@@ -1,0 +1,62 @@
+{
+ "accepted": {
+  "django": 60,
+  "express": 60,
+  "fastapi": 60,
+  "flask": 60,
+  "gradio": 60,
+  "next": 60,
+  "static": 60,
+  "streamlit": 60,
+  "vite": 60
+ },
+ "attempts": {
+  "django": 64,
+  "express": 62,
+  "fastapi": 61,
+  "flask": 68,
+  "gradio": 71,
+  "next": 71,
+  "static": 67,
+  "streamlit": 60,
+  "vite": 80
+ },
+ "bytes_downloaded": 548764163,
+ "rejected": {
+  "no sampled framework": 55,
+  "stratum full": 8,
+  "too big": 1
+ },
+ "seed": 20261130,
+ "target_per_stratum": 60,
+ "unique_candidates": 4678,
+ "v2": {
+  "added": {
+   "static": 25
+  },
+  "bytes_downloaded": 44180403,
+  "kept": {
+   "django": 60,
+   "express": 60,
+   "fastapi": 60,
+   "flask": 60,
+   "gradio": 60,
+   "next": 60,
+   "static": 60,
+   "streamlit": 60,
+   "vite": 60
+  },
+  "rejected": {
+   "no sampled framework": 13,
+   "spam: fake activity workflow": 20,
+   "stratum full": 10
+  },
+  "removed_as_spam": {
+   "cheat or crack lure": 1,
+   "fake activity workflow": 24
+  },
+  "tried": {
+   "static": 68
+  }
+ }
+}
