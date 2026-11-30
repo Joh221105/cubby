@@ -1,11 +1,13 @@
 name: CI
 
-# Pushes run CI on the long-lived branches only; every other branch is covered
-# by its pull request, so a commit is never tested twice. Release runs this
-# workflow too (workflow_call) before it publishes anything.
+# Pushes run CI on main and the milestone branches (m0-foundations, m7-...),
+# which are often pushed without a pull request; every other branch is covered
+# by its pull request. The gate job keeps a pull request from one of those
+# branches from testing the same commit twice. Release runs this workflow too
+# (workflow_call) before it publishes anything.
 on:
   push:
-    branches: [main, m0-foundations]
+    branches: [main, "m[0-9]*"] # keep in step with the gate job
   pull_request:
   workflow_call:
   workflow_dispatch:
@@ -26,8 +28,32 @@ env:
   NODE_VERSION: "24"
 
 jobs:
+  gate:
+    name: Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - id: gate
+        name: Skip a pull request whose branch is tested on push
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          run=true
+          if [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ] &&
+            [[ "$HEAD_REF" =~ ^(main|m[0-9][^/]*)$ ]]; then
+            run=false
+            echo "Tested by the push to $HEAD_REF." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   go:
     name: Go · ${{ matrix.os }}
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -66,6 +92,8 @@ jobs:
 
   desktop:
     name: Desktop app · ${{ matrix.os }}
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -105,6 +133,8 @@ jobs:
 
   audit:
     name: Known vulnerabilities
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -118,8 +148,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: desktop/frontend/package-lock.json
+          package-manager-cache: false
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
       # govulncheck only reports code the program can reach, which differs by
@@ -149,6 +178,8 @@ jobs:
 
   fuzz:
     name: Fuzz smoke
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -174,6 +205,8 @@ jobs:
 
   repo:
     name: Workflows and docs
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
