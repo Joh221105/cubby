@@ -277,6 +277,7 @@ func TestOneOwnerAtATime(t *testing.T) {
 		"RenameCollection":     func() error { return ro.RenameCollection(ctx, 1, "Tools") },
 		"DeleteCollection":     func() error { return ro.DeleteCollection(ctx, 1) },
 		"Uninstall":            func() error { _, err := ro.Uninstall(ctx, id, true); return err },
+		"FreeUpSpace":          func() error { _, err := ro.FreeUpSpace(ctx); return err },
 	} {
 		if err := change(); !errors.Is(err, ErrReadOnly) {
 			t.Errorf("%s() in a read-only library = %v, want ErrReadOnly", name, err)
