@@ -132,11 +132,15 @@ func startTree(t *testing.T, role string) (*Group, int) {
 
 func startTreeFrom(t *testing.T, cmd *exec.Cmd) (*Group, int) {
 	t.Helper()
-	out, err := cmd.StdoutPipe()
+	// Not cmd.StdoutPipe, which is closed once the program exits.
+	out, stdout, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer out.Close() //nolint:errcheck // only read from
+	cmd.Stdout = stdout
 	g, err := Start(cmd)
+	_ = stdout.Close() // the program has its own
 	if err != nil {
 		t.Fatal(err)
 	}
