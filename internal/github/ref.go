@@ -65,12 +65,14 @@ func ParseRef(s string) (Ref, error) {
 // validRefName follows the rules of git check-ref-format that keep a name
 // readable and inside its own repository in a URL. Empty is valid.
 func validRefName(ref string) bool {
-	return utf8.ValidString(ref) && !strings.ContainsAny(ref, " ~^:?*[\\") && !strings.ContainsFunc(ref, notPrintable) &&
+	return utf8.ValidString(ref) && !strings.ContainsAny(ref, "~^:?*[\\") && !strings.ContainsFunc(ref, misleading) &&
 		!strings.Contains(ref, "..") && ref != "."
 }
 
-func notPrintable(r rune) bool {
-	return !unicode.IsPrint(r) // control characters, and every space but ' '
+// misleading reports spaces and control characters, including the ones that
+// reorder text, which could make a review show a different name.
+func misleading(r rune) bool {
+	return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
 }
 
 // FullName is "owner/repo".
