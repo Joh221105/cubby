@@ -96,10 +96,12 @@ func reportInstalled(cmd *cobra.Command, lib *library.Library, result library.Im
 	if _, err := fmt.Fprintf(out, "%s %s %s (%s)\n", verb, app.Name, version, app.ID); err != nil {
 		return err
 	}
-	if app.Status != library.StatusInstalling && app.Incoming == nil {
-		return nil
+	// A setup just started can be at any stage, even done. One that's tried
+	// again shows as failed until it begins.
+	if app.Status == library.StatusInstalling || setupFailed(*app) || app.Incoming != nil || app.SetupLogPath != "" {
+		return waitForSetup(cmd, lib, app.ID)
 	}
-	return waitForSetup(cmd, lib, app.ID)
+	return nil
 }
 
 // writeReview prints what an app from GitHub will do, before it runs.
