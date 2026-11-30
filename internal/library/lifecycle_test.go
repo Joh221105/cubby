@@ -84,6 +84,13 @@ var needsFile = map[bool]string{
 	true:  `if not exist "$CUBBY_DATA_DIR\needed" exit 1`,
 }[runtime.GOOS == "windows"]
 
+// heldSetup is a setup command that takes until the data folder holds a file
+// called "needed", or it's stopped.
+var heldSetup = map[bool]string{
+	false: `until test -f "$CUBBY_DATA_DIR/needed"; do sleep 0.02; done`,
+	true:  `for /l %i in (1,1,60) do @if not exist "$CUBBY_DATA_DIR\needed" ping -n 2 127.0.0.1 >nul`,
+}[runtime.GOOS == "windows"]
+
 // slowSetup is a setup command that takes until it's stopped.
 var slowSetup = map[bool]string{false: "sleep 60", true: "ping -n 60 127.0.0.1"}[runtime.GOOS == "windows"]
 
@@ -95,7 +102,7 @@ func TestAnUpdateTakesOverWhenItsReady(t *testing.T) {
 	if _, err := lib.Import(ctx, nativeApp(t)); err != nil {
 		t.Fatal(err)
 	}
-	update := helperApp(t, "native", "", "echo built> built.txt")
+	update := helperApp(t, "native", "", heldSetup)
 	renameVersion(t, update, "1.1.0")
 	toml := filepath.Join(update, "cubby.toml")
 	write(t, toml, strings.Replace(readFile(t, toml), `name = "Game"`, `name = "Game Deluxe"`, 1))
@@ -107,6 +114,7 @@ func TestAnUpdateTakesOverWhenItsReady(t *testing.T) {
 		app.Incoming == nil || app.Incoming.Version != "1.1.0" || app.Incoming.Status != StatusInstalling {
 		t.Errorf("Import() = %+v with incoming %+v; want 1.0.0 with 1.1.0 installing", *app, app.Incoming)
 	}
+	write(t, filepath.Join(lib.layout.Data(gameID), "needed"), "")
 	waitForSetup(t, lib, gameID)
 	app, _ := lib.App(ctx, gameID)
 	if app.Name != "Game Deluxe" || app.Version != "1.1.0" || app.Incoming != nil || app.Status != StatusReady {
