@@ -151,6 +151,48 @@ func TestClaimWaitsOutAnEndingInstance(t *testing.T) {
 	}
 }
 
+// stuckRunner is an app that can't be stopped.
+type stuckRunner struct{ *fakeRunner }
+
+func (stuckRunner) Stop() error { return errors.New("operation not permitted") }
+
+// An app that couldn't be stopped, and doesn't end, isn't waited for forever.
+func TestLaunchGivesUpOnAnAppThatWontEnd(t *testing.T) {
+	defer func(old time.Duration) { endingWait = old }(endingWait)
+	endingWait = 100 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	lib, _ := openLibrary(t)
+	importTextbook(t, lib, "1.0.0")
+	runner := newFakeRunner()
+	old := newInstance(func() {})
+	old.runner = stuckRunner{runner}
+	close(old.prepared)
+	lib.mu.Lock()
+	lib.running[textbookID] = old
+	lib.mu.Unlock()
+	if err := lib.Stop(textbookID); err == nil {
+		t.Fatal("Stop() succeeded")
+	}
+	start := time.Now()
+	for range 2 {
+		if _, err := lib.Launch(ctx, textbookID); !errors.Is(err, ErrStillEnding) || errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Launch() = %v, want ErrStillEnding", err)
+		}
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("took %s", took)
+	}
+
+	// Once it does end, the app can be launched again.
+	lib.mu.Lock()
+	lib.unregister(textbookID, old)
+	lib.mu.Unlock()
+	if launched, err := lib.Launch(ctx, textbookID); err != nil || launched.AlreadyRunning {
+		t.Errorf("Launch() = %+v, %v; want a new instance", launched, err)
+	}
+}
+
 // A web app that quits before it answers never got ready, however it quit.
 func TestQuittingBeforeReadyIsACrash(t *testing.T) {
 	t.Setenv("GORACE", "atexit_sleep_ms=0") // or the app takes a second to quit under -race

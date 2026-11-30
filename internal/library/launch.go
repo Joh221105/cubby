@@ -124,6 +124,14 @@ func (i *instance) endReason(exitErr error) store.EndReason {
 // ErrStopped means Stop was pressed before the app was ready.
 var ErrStopped = errors.New("it was stopped before it was ready")
 
+// ErrStillEnding means the app was asked to end, or has failed to start, but
+// is still there.
+var ErrStillEnding = errors.New("the last launch is still ending; if it doesn't end, stop it again, or quit it yourself")
+
+// endingWait is how long a launch waits for the one before it to end: longer
+// than stopping an app takes, including its grace period.
+var endingWait = proc.DefaultGrace + 10*time.Second
+
 // Launch starts the app's current version and, for a web server, waits until
 // it answers. If the app is already running, Launch returns its URL instead
 // of starting a second copy.
@@ -200,7 +208,8 @@ func (lib *Library) start(ctx context.Context, id string) (*instance, Launched, 
 // claim registers inst as the app's running instance. If the app is already
 // running, claim returns that instance instead, waiting while it's being
 // prepared. If that fails, or the instance is ending, inst takes its place
-// once it's gone.
+// once it's gone, or claim gives up with ErrStillEnding if that takes too long,
+// as it does if it couldn't be stopped.
 func (lib *Library) claim(ctx context.Context, id string, inst *instance) (*instance, error) {
 	for {
 		lib.mu.Lock()
@@ -215,19 +224,22 @@ func (lib *Library) claim(ctx context.Context, id string, inst *instance) (*inst
 			return nil, nil
 		}
 		wait := other.prepared
+		var giveUp <-chan time.Time // never, while it's being prepared
 		select {
 		case <-other.prepared:
 			if !other.ending() {
 				lib.mu.Unlock()
 				return other, nil
 			}
-			wait = other.gone
+			wait, giveUp = other.gone, time.After(endingWait)
 		default:
 		}
 		lib.mu.Unlock()
 
 		select {
 		case <-wait:
+		case <-giveUp:
+			return nil, fmt.Errorf("launching %s: %w", id, ErrStillEnding)
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
