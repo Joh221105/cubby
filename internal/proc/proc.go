@@ -6,6 +6,7 @@ package proc
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -15,6 +16,13 @@ import (
 // DefaultGrace is how long Stop waits for a program to exit on its own before
 // killing its group.
 const DefaultGrace = 5 * time.Second
+
+// DefaultKillWait is how long Stop waits for a group it has killed to be gone.
+// That takes a moment, or forever if the OS won't end one of its processes.
+const DefaultKillWait = 5 * time.Second
+
+// ErrStillRunning means a program is still there after being killed.
+var ErrStillRunning = errors.New("it's still running, though it was told to end; quit it yourself, or restart your computer")
 
 // outputDelay is how long to keep reading a program's output once its group
 // is empty. A process that left the group, such as a daemon, could hold the
@@ -38,12 +46,24 @@ type Group struct {
 	done    chan struct{}
 	err     error // the program's exit error, set before done closes
 
-	// Grace is how long Stop waits after asking the program to quit.
-	Grace time.Duration
+	// Grace is how long Stop waits after asking the program to quit, and
+	// KillWait after killing it.
+	Grace, KillWait time.Duration
 
 	mu      sync.Mutex // guards sys, which wait and Stop both use
-	sys     sysGroup
+	sys     system
 	killing sync.Once // closes killed
+}
+
+// system is what Group needs of the OS: a sysGroup, except in tests. pid is
+// the program's.
+type system interface {
+	attach(p *os.Process) error
+	terminate(pid int) error
+	kill(pid int) error
+	release()
+	empty(pid int) bool
+	pids(pid int) ([]int, error)
 }
 
 // Start starts cmd, which must not have been started, in a new group.
@@ -62,7 +82,8 @@ func Start(cmd *exec.Cmd) (*Group, error) {
 		out.close()
 		return nil, err
 	}
-	g := &Group{cmd: cmd, out: out, killed: make(chan struct{}), done: make(chan struct{}), Grace: DefaultGrace}
+	g := &Group{cmd: cmd, out: out, killed: make(chan struct{}), done: make(chan struct{}),
+		Grace: DefaultGrace, KillWait: DefaultKillWait, sys: &sysGroup{}}
 	if err := g.sys.attach(cmd.Process); err != nil {
 		_ = cmd.Process.Kill() // already failing; Wait reaps it either way
 		_ = cmd.Wait()         // the attach error is the one to report
@@ -115,39 +136,38 @@ func (g *Group) Err() error {
 
 // Stop asks the program to quit (SIGTERM on macOS; closing its windows on
 // Windows), waits up to Grace for it to exit, and then kills every process in
-// the group.
+// the group. If it still hasn't exited KillWait later, Stop gives up with
+// ErrStillRunning.
 func (g *Group) Stop() error {
 	g.mu.Lock()
-	err := g.sys.terminate(g.Pid())
+	askErr := g.sys.terminate(g.Pid())
 	g.mu.Unlock()
-
-	if err == nil {
-		timer := time.NewTimer(g.Grace)
-		defer timer.Stop()
-		select {
-		case <-g.done:
-			return nil
-		case <-timer.C:
-		}
-	} else if !errors.Is(err, errNoGracefulStop) {
-		return err
+	if askErr == nil && g.endsWithin(g.Grace) {
+		return nil
 	}
 
 	g.mu.Lock()
-	err = g.sys.kill(g.Pid())
+	killErr := g.sys.kill(g.Pid()) // which can fail just because the group is exiting
 	g.mu.Unlock()
 	g.killing.Do(func() { close(g.killed) })
-	if err != nil {
-		// Killing can also fail because the group is already exiting.
-		select {
-		case <-g.done:
-			return nil
-		case <-time.After(outputDelay + time.Second):
-			return err
-		}
+	if g.endsWithin(g.KillWait) {
+		return nil
 	}
-	<-g.done
-	return nil
+	if errors.Is(askErr, errNoGracefulStop) {
+		askErr = nil
+	}
+	return errors.Join(ErrStillRunning, askErr, killErr)
+}
+
+func (g *Group) endsWithin(wait time.Duration) bool {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-g.done:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 // wait waits for the program to exit, and then ends anything it left in its
