@@ -50,7 +50,7 @@ func TestNodeRefusesATamperedDownload(t *testing.T) {
 	m.NodeDist = dist.URL
 
 	_, err := m.Node(context.Background(), "24", io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "doesn't match its published checksum") {
+	if err == nil || !strings.Contains(err.Error(), "doesn't match its checksum") {
 		t.Fatalf("Node() error = %v, want a checksum mismatch", err)
 	}
 	if _, ok := newestInstalled(filepath.Join(m.dir, "node"), "24"); ok {
@@ -111,6 +111,14 @@ func TestRealPythonAndNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(VenvPython(venv)); err != nil {
+		t.Fatal(err)
+	}
+
+	// A retried setup builds both again.
+	if err := m.CreateVenv(ctx, "3.12", venv, &log); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.InstallRequirements(ctx, venv, reqs, &log); err != nil {
 		t.Fatal(err)
 	}
 }

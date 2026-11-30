@@ -23,7 +23,8 @@ func (m *Manager) Python(ctx context.Context, version string, log io.Writer) (To
 }
 
 // CreateVenv creates a virtual environment at dir using the requested Python
-// version, installing that Python first if needed.
+// version, installing that Python first if needed. It replaces whatever an
+// earlier setup left at dir, which uv would refuse to build over.
 func (m *Manager) CreateVenv(ctx context.Context, version, dir string, log io.Writer) error {
 	interpreter, err := m.python(ctx, version, log)
 	if err != nil {
@@ -34,6 +35,10 @@ func (m *Manager) CreateVenv(ctx context.Context, version, dir string, log io.Wr
 		return err
 	}
 	progress(log, "Creating a virtual environment with Python %s", version)
+	// Not "uv venv --clear", which won't replace a half-made environment.
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("removing the previous virtual environment: %w", err)
+	}
 	return m.run(ctx, log, uv, "venv", "--python", interpreter, dir)
 }
 
@@ -100,16 +105,12 @@ func (m *Manager) uv(ctx context.Context, log io.Writer) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	sum, ok := m.uvSums[file]
+	if !ok {
+		return "", fmt.Errorf("no pinned checksum for %s", file)
+	}
 	progress(log, "Downloading uv %s", UVVersion)
 	base := fmt.Sprintf("%s/%s/", m.UVReleases, UVVersion)
-	sums, err := m.getText(ctx, base+file+".sha256")
-	if err != nil {
-		return "", err
-	}
-	sum, err := checksumFor(sums, file)
-	if err != nil {
-		return "", err
-	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return "", err
 	}
