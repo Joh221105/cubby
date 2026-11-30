@@ -43,7 +43,6 @@ type Draft struct {
 	VersionGuessed bool
 	RunGuessed     bool
 	NotOneApp      string
-	RunFrom        string // the file the launch command follows, if a run file
 	// Notes are guesses worth checking, shown to the author after writing.
 	Notes []string
 }
@@ -99,32 +98,6 @@ func (p *project) draft(folder, author string) Draft {
 }
 
 func (p *project) detectApp(d *Draft) {
-	if p.rules.has(RuleRunFilesFirst) && p.followRunFile(d) {
-		return
-	}
-	before := *d
-	p.guessApp(d)
-	// Run files are often out of date or about something else, so they're
-	// only followed when the code doesn't say.
-	if len(d.Missing) > 0 || d.RunGuessed {
-		guess := *d
-		if *d = before; !p.followRunFile(d) {
-			*d = guess
-		}
-	}
-}
-
-func (p *project) followRunFile(d *Draft) bool {
-	h, from, ok := p.runFileHint()
-	if !ok || !p.launchHint(d, h) || d.Run == "" || d.RunGuessed {
-		return false
-	}
-	d.RunFrom = from
-	d.Notes = append(d.Notes, "The launch command follows "+from+", changed to use Cubby's port.")
-	return true
-}
-
-func (p *project) guessApp(d *Draft) {
 	entry, hasEntry := pyEntry{}, false
 	if p.rules.has(RuleImports) {
 		entry, hasEntry = p.pythonEntry()
@@ -159,67 +132,6 @@ func (p *project) guessApp(d *Draft) {
 // server or site of its own only holds tools, such as a formatter.
 func (p *project) nodeFirst(dir string, entry pyEntry) bool {
 	return dir == "." && p.packageJSON(dir).isWeb() && entry.file.depth > 0
-}
-
-// launchHint drafts the launch a run file describes.
-func (p *project) launchHint(d *Draft, h startHint) bool {
-	if h.launcher == "npm" {
-		if !safePath(h.dir) && h.dir != "." {
-			return false
-		}
-		p.detectNode(d, h.dir)
-		return d.Run != ""
-	}
-	if !safePath(h.file) {
-		return false
-	}
-	if h.launcher == "node" {
-		dir := p.packageDir(h.file)
-		pkg := p.packageJSON(dir)
-		d.Kind, d.RuntimeVersion = manifest.RuntimeNode, majorVersion(pkg.Engines["node"], defaultNode)
-		sub := dir
-		if dir == "." {
-			sub = ""
-		}
-		d.Summary, d.SetupRun = pkg.Description, npmSetup(p, sub, pkg.Scripts["build"] != "")
-		p.launchNodeFile(d, dir, pkg, h.file)
-		if sub != "" {
-			d.Run = "cd " + shellPath(sub) + " && " + d.Run
-		}
-		return true
-	}
-	f := parsePython(h.file, p.read(h.file))
-	e := pyEntry{file: f}
-	switch h.launcher {
-	case "streamlit", "gradio", "django":
-		e.framework = h.launcher
-	case "asgi", "wsgi":
-		e.framework = map[string]string{"asgi": "fastapi", "wsgi": "flask"}[h.launcher]
-		if h.attr != "" {
-			e.file.app[e.framework] = appObject{name: h.attr, factory: h.factory}
-		}
-		e.base, e.module = h.dir, h.module
-	case "python":
-		// Started as a script, it may still be an app Cubby can give a port.
-		for _, fw := range frameworks {
-			e.framework = fw
-			if (f.imports[fw] || f.app[fw].name != "") && fw != "django" && (fw == "streamlit" || e.starts()) {
-				break
-			}
-			e.framework = ""
-		}
-	}
-	p.pythonBase(d, h.file)
-	return p.launchPython(d, e)
-}
-
-// packageDir is the nearest folder at or above file with a package.json.
-func (p *project) packageDir(file string) string {
-	dir := path.Dir(file)
-	for dir != "." && !p.set[path.Join(dir, "package.json")] {
-		dir = path.Dir(dir)
-	}
-	return dir
 }
 
 // pythonBase fills in what any Python app needs, for the app in file, or for

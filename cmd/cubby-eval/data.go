@@ -52,32 +52,6 @@ type example struct {
 	Labels     map[string]label `json:"labels"`
 	Library    bool             `json:"library"`
 	Multi      bool             `json:"multi_service"`
-	Commands   []command        `json:"commands"`
-}
-
-// command is one launch command the labeler found, in canonical form.
-type command struct {
-	Source    string `json:"source"`
-	Canonical string `json:"canonical"`
-}
-
-// answerFrom is what one kind of file says about field, going by the first
-// command it gives. Only repos with a direct command label count.
-func (e example) answerFrom(source, field string) (string, bool) {
-	if e.Labels["command"].Group != groupDirect {
-		return "", false
-	}
-	for _, c := range e.Commands {
-		if c.Source != source && (source != "readme" || c.Source != "readme_frontmatter") {
-			continue
-		}
-		if field == "command" {
-			return c.Canonical, true
-		}
-		_, rest, _ := strings.Cut(c.Canonical, " ")
-		return rest[:max(0, strings.LastIndex(rest, " "))], true
-	}
-	return "", false
 }
 
 // loadExamples reads examples.jsonl, sorted by repo.

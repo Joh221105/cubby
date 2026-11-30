@@ -15,11 +15,11 @@ type labelSet struct {
 	About string
 }
 
-// The full view is never scored on direct labels: the detector reads the
-// Dockerfiles, Procfiles, and READMEs those labels come from.
+// The full view is never scored on direct labels: it holds the files those
+// labels come from.
 var labelSets = []labelSet{
-	{"Headline: direct labels, withheld view", "withheld", groupDirect, "A Dockerfile, Procfile, or README spells out what is started (\"uvicorn app.main:app\"). Those files, and every other that says how to run the project, are removed before the detector looks, and its rules for them are off. How much still leaks is in withheld_leaks.json."},
-	{"Script-mediated labels", "asis", groupScript, "A README or Dockerfile says \"npm start\" or \"npm run dev\", and package.json says what that means. The detector reads package.json too, so this partly measures agreement with itself. Its rules for run files are off."},
+	{"Headline: direct labels, withheld view", "withheld", groupDirect, "A Dockerfile, Procfile, or README spells out what is started (\"uvicorn app.main:app\"). Those files, and every other that says how to run the project, are removed before the detector looks. How much still leaks is in withheld_leaks.json."},
+	{"Script-mediated labels", "asis", groupScript, "A README or Dockerfile says \"npm start\" or \"npm run dev\", and package.json says what that means. The detector reads package.json too, so this partly measures agreement with itself. Its rule for version files is off."},
 	{"Leaky labels", "asis", groupLeaky, "package.json is the only source. Not evidence of anything but consistency."},
 }
 
@@ -232,7 +232,7 @@ func (r report) markdown() string {
 	b.WriteString("\n## Every repo\n\n")
 	b.WriteString("*Gave up* is the share drafted without a launch command, saying what's missing (before these rules, with the placeholder `MyApp`). ")
 	b.WriteString("*Launch target exists* is over non-static repos: the file the drafted command starts is in the repo, or the package script is in package.json. ")
-	b.WriteString("It says nothing about whether the app runs. *as shipped* also reads run files; nothing on that row is compared with a label. For the withheld view the draft is made from the withheld files but checked against the whole repo. ")
+	b.WriteString("It says nothing about whether the app runs, and a draft never names a file that isn't there, so a missing target is a draft that gave up. For the withheld view the draft is made from the withheld files but checked against the whole repo. ")
 	b.WriteString("A static draft's target exists by construction, so static repos are left out.\n\n")
 	b.WriteString("| View | Valid as written | Valid once filled in | Gave up | Launch target exists | ...where a command is labeled | ...where none is | Static repos called static |\n|---|---|---|---|---|---|---|---|\n")
 	for _, v := range r.Views {

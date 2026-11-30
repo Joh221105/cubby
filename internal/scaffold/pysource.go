@@ -9,16 +9,14 @@ import (
 // pyFile is what Detect takes from one Python source file. It is read as
 // text: never imported, parsed by Python, or run.
 type pyFile struct {
-	path       string
-	depth      int
-	imports    map[string]bool // top-level modules, lower case
-	modules    []string        // absolute dotted imports, as written
-	relative   int             // the most leading dots in a relative import
-	app        map[string]appObject
-	launches   bool // calls .launch(), as Gradio apps do
-	runsServer bool // calls uvicorn.run(), app.run(), or the like
-	mainGuard  bool
-	fixedPort  string // a port written into the code, e.g. server_port=7860
+	path      string
+	depth     int
+	imports   map[string]bool // top-level modules, lower case
+	modules   []string        // absolute dotted imports, as written
+	relative  int             // the most leading dots in a relative import
+	app       map[string]appObject
+	launches  bool   // calls .launch(), as Gradio apps do
+	fixedPort string // a port written into the code, e.g. server_port=7860
 }
 
 // appObject is where a file puts its FastAPI or Flask app.
@@ -34,10 +32,7 @@ var (
 	pyMadeApp  = regexp.MustCompile(`(?m)^(\w+)[ \t]*(?::[^=\n]+)?=[ \t]*(?:\w+\.)?((?:create|make|get|build|init)_(?:\w+_)?app(?:lication)?)\(`)
 	pyFactory  = regexp.MustCompile(`(?m)^def[ \t]+((?:create|make|get|build|init)_(?:\w+_)?app(?:lication)?)\([^\n]*\n(?:(?:[ \t][^\n]*|[ \t]*|\)[^\n]*)\n)*?[ \t]+(?:return[ \t]+)?(?:\w+[ \t]*(?::[^=\n]+)?=[ \t]*)?(?:\w+\.)?(FastAPI|Flask)\(`)
 	pyLaunch   = regexp.MustCompile(`\.launch\(`)
-	pyRun      = regexp.MustCompile(`\b(?:uvicorn|hypercorn)\.run\(|\b(?:app|application|socketio|server)\.run\(|\bserve\(|\brun_simple\(`)
-	pyMain     = regexp.MustCompile(`(?m)^if[ \t]+__name__[ \t]*==`)
 	pyPort     = regexp.MustCompile(`\bserver_port[ \t]*=[ \t]*(\d{4,5})\b`)
-	pyIdent    = regexp.MustCompile(`^[A-Za-z_]\w*$`)
 	frameworks = []string{"streamlit", "gradio", "django", "fastapi", "flask"}
 )
 
@@ -79,8 +74,6 @@ func parsePython(rel string, src []byte) pyFile {
 		}
 	}
 	f.launches = pyLaunch.MatchString(code)
-	f.runsServer = pyRun.MatchString(code)
-	f.mainGuard = pyMain.MatchString(code)
 	if m := pyPort.FindStringSubmatch(code); m != nil {
 		f.fixedPort = m[1]
 	}

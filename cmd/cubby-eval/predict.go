@@ -29,8 +29,6 @@ type prediction struct {
 	// that's added; anything else invalid is a bug.
 	Unfinished bool
 	NotOneApp  string
-	// FromRunFile means a Dockerfile, Procfile, or README gave the command.
-	FromRunFile bool
 }
 
 // predict runs the detector on dir with some of its rules. full is the
@@ -49,7 +47,7 @@ func predict(dir string, full *repoTree, rules scaffold.Rules) prediction {
 
 	p.Unfinished = len(d.Missing) > 0 && d.Run == ""
 	p.GaveUp = len(d.Missing) > 0
-	p.NotOneApp, p.FromRunFile = d.NotOneApp, d.RunFrom != ""
+	p.NotOneApp = d.NotOneApp
 	unknown := len(d.Missing) > 0 && (d.Kind == "" || d.Run != "")
 	noCommand := p.GaveUp || d.RunGuessed || d.NotOneApp != ""
 	portGuess := slices.ContainsFunc(d.Notes, func(n string) bool { return strings.Contains(n, "Guessed the server reads its port") })

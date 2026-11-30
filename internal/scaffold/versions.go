@@ -12,6 +12,7 @@ var (
 	poetryPython   = regexp.MustCompile(`(?ms)^\[tool\.poetry\.dependencies\][^\[]*?^python[ \t]*=[ \t]*["']([^"'\n]*)["']`)
 	pythonClause   = regexp.MustCompile(`(>=|<=|==|~=|\^|~|>|<|!=)?[ \t]*v?3(?:\.(\d{1,2}))?`)
 	exactPython    = regexp.MustCompile(`^(?:c?python-)?(3\.\d{1,2})(?:\.\d+)?\s*$`)
+	exactNode      = regexp.MustCompile(`^v?([1-9]\d?)(?:\.\d+){0,2}\s*$`)
 	toolVersions   = regexp.MustCompile(`(?m)^(python|nodejs)[ \t]+(?:(3\.\d{1,2})|(\d{2}))`)
 )
 
@@ -50,6 +51,25 @@ func (p *project) pythonVersion(req string) (string, bool) {
 		}
 	}
 	return defaultPython, false
+}
+
+// nodeVersion is the Node version the package in dir asks for.
+func (p *project) nodeVersion(dir string, pkg packageJSON) string {
+	if p.rules.has(RuleVersionFiles) {
+		for _, d := range []string{dir, "."} {
+			for _, name := range []string{".nvmrc", ".node-version"} {
+				if m := exactNode.FindStringSubmatch(strings.TrimSpace(string(p.read(path.Join(d, name))))); m != nil {
+					return m[1]
+				}
+			}
+			for _, m := range toolVersions.FindAllStringSubmatch(string(p.read(path.Join(d, ".tool-versions"))), -1) {
+				if m[1] == "nodejs" && m[3] != "" {
+					return m[3]
+				}
+			}
+		}
+	}
+	return majorVersion(pkg.Engines["node"], defaultNode)
 }
 
 // pickPython chooses a version a requirement such as ">=3.10,<3.13" allows:

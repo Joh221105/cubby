@@ -84,7 +84,7 @@ func (p *project) nodeDir() (string, bool) {
 
 func (p *project) detectNode(d *Draft, dir string) {
 	pkg := p.packageJSON(dir)
-	d.Kind, d.RuntimeVersion = manifest.RuntimeNode, majorVersion(pkg.Engines["node"], defaultNode)
+	d.Kind, d.RuntimeVersion = manifest.RuntimeNode, p.nodeVersion(dir, pkg)
 	if isSemver(pkg.Version) {
 		d.Version = pkg.Version
 	}

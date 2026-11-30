@@ -31,7 +31,7 @@ func run(args []string, stdout io.Writer) error {
 	rulesFlag := fs.String("rules", "all", "detection rules to score: all, none, all-<name>..., or names joined by +")
 	ablation := fs.Bool("ablation", false, "measure each rule instead (refused on the test split)")
 	compare := fs.Bool("compare", false, "compare no new rules with all of them instead, and nothing finer")
-	cross := fs.Bool("cross", false, "score run-file rules on labels from another source instead")
+	cross := fs.Bool("cross", false, "score version files on versions from Dockerfiles instead")
 	out := fs.String("out", "", "write <out>.md")
 	asJSON := fs.Bool("json", false, "with -out, write <out>.json too")
 	showErrors := fs.Bool("errors", false, "categorize command errors (refused on the test split)")
@@ -126,9 +126,8 @@ func openVerified(e example, cache string) (*repoTree, error) {
 	return full, nil
 }
 
-// evaluate predicts every view of every example and scores the results. Run
-// files' rules are off wherever labels are involved: the labels come from run
-// files. train is only for the trivial baseline.
+// evaluate predicts every view of every example and scores the results. Rules
+// that read label sources are off wherever labels are involved. train is only for the trivial baseline.
 func evaluate(es, train []example, cache string, rules scaffold.Rules) (report, map[string][]prediction, error) {
 	r := report{Predictor: "cubby init (" + rulesName(rules) + ")", Repos: make(map[string]int)}
 	views := map[string][]prediction{}
@@ -139,11 +138,10 @@ func evaluate(es, train []example, cache string, rules scaffold.Rules) (report, 
 			return r, nil, err
 		}
 		for _, view := range []string{"asis", "withheld"} {
-			views[view] = append(views[view], predict(e.dir(cache, view), full, rules&^scaffold.RunFileRules))
+			views[view] = append(views[view], predict(e.dir(cache, view), full, rules&^scaffold.LabelSourceRules))
 		}
-		views[shipped] = append(views[shipped], predict(e.dir(cache, "asis"), full, rules))
 	}
-	for _, view := range []string{"asis", "withheld", shipped} {
+	for _, view := range []string{"asis", "withheld"} {
 		r.Views = append(r.Views, scoreView(view, es, views[view]))
 	}
 	for _, s := range labelSets {
@@ -151,10 +149,6 @@ func evaluate(es, train []example, cache string, rules scaffold.Rules) (report, 
 	}
 	return r, views, nil
 }
-
-// shipped is the full view with every rule on. It is never compared with
-// labels.
-const shipped = "as shipped"
 
 func writePerRepo(file string, es []example, views map[string][]prediction) error {
 	f, err := os.Create(file)

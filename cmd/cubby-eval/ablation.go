@@ -177,8 +177,8 @@ func (v *variant) against(base *variant, m int) paired {
 	return p
 }
 
-// measureRules compares rule sets with each other. Run files' rules are off
-// except in the cross-source section.
+// measureRules compares rule sets with each other. Rules that read label
+// sources are off except in the cross-source section.
 func measureRules(es []example, cache string, splits []string, ablation, compare, cross bool) (string, error) {
 	trees := make([]*repoTree, len(es))
 	for i, e := range es {
@@ -188,7 +188,7 @@ func measureRules(es []example, cache string, splits []string, ablation, compare
 		}
 		trees[i] = t
 	}
-	fair := scaffold.AllRules &^ scaffold.RunFileRules
+	fair := scaffold.AllRules &^ scaffold.LabelSourceRules
 	score := func(name string, rules scaffold.Rules) *variant {
 		v := &variant{name: name, rules: rules}
 		views := make(map[string][]prediction)
@@ -212,7 +212,7 @@ func measureRules(es []example, cache string, splits []string, ablation, compare
 	fmt.Fprintf(&b, "# What each rule is worth, on %s\n\n", strings.Join(splits, " + "))
 	fmt.Fprintf(&b, "%d repos. Rates are hits/n with 95%% Wilson intervals (cells under %d repos show hits/n only). ", len(es), minCell)
 	b.WriteString("*Paired* counts repos gained and lost against the row it's compared with, and the two-sided exact sign test on them. ")
-	b.WriteString("Many rows are compared, with no correction. Run-file rules are off here. Entry file, command, and runtime version are direct labels on the withheld view; the rest are the full view.\n")
+	b.WriteString("Many rows are compared, with no correction. The rule that reads version files is off, since labels come from them too. Entry file, command, and runtime version are direct labels on the withheld view; the rest are the full view.\n")
 	if ablation || compare {
 		none, all := score("before (no new rules)", 0), score("all rules", fair)
 		variants := []*variant{none, all}
@@ -240,7 +240,7 @@ func measureRules(es []example, cache string, splits []string, ablation, compare
 		}
 	}
 	if cross {
-		b.WriteString(crossSource(es, trees, cache, fair))
+		b.WriteString(crossVersions(es, trees, cache, fair))
 	}
 	return b.String(), nil
 }
@@ -251,49 +251,6 @@ func (e estimate) plain() string {
 		return fmt.Sprintf("%d/%d", e.Hits, e.N)
 	}
 	return e.String()
-}
-
-// crossSource scores each run-file rule only on labels read from a different
-// kind of file, so a rule can't score by reading its own answer.
-func crossSource(es []example, trees []*repoTree, cache string, fair scaffold.Rules) string {
-	var b strings.Builder
-	b.WriteString("\n## Run-file rules, across sources\n\n")
-	b.WriteString("One rule reads one kind of file in the full tree, and is scored only where another kind also gives a direct answer. *Without* is all rules but the run-file ones, on the same tree. The same people wrote both files, so this says the files agree and the rule reads its own correctly, not that either is right.\n\n")
-	b.WriteString("| Reads | Scored on | Field | Repos | Rule had an answer | Without | With | Paired |\n|---|---|---|---:|---:|---:|---:|---|\n")
-	sources := []struct {
-		name string
-		rule scaffold.Rules
-	}{{"dockerfile", scaffold.RuleDockerfile | scaffold.RuleRunFilesFirst}, {"procfile", scaffold.RuleProcfile | scaffold.RuleRunFilesFirst}, {"readme", scaffold.RuleREADME | scaffold.RuleRunFilesFirst}}
-	for _, from := range sources {
-		for _, to := range sources {
-			if from.name == to.name {
-				continue
-			}
-			for _, field := range []string{"entrypoint", "command"} {
-				n, answered, without, with := 0, 0, 0, 0
-				var pair paired
-				for i, e := range es {
-					want, ok := e.answerFrom(to.name, field)
-					if _, both := e.answerFrom(from.name, field); !ok || !both || e.Stratum == staticStratum {
-						continue
-					}
-					n++
-					dir := e.dir(cache, "asis")
-					before := predict(dir, trees[i], fair)
-					after := predict(dir, trees[i], fair|from.rule)
-					answered += count(after.FromRunFile)
-					was, is := before.Fields[field].Value == want, after.Fields[field].Value == want
-					without += count(was)
-					with += count(is)
-					pair.add(was, is)
-				}
-				fmt.Fprintf(&b, "| %s | %s | %s | %d | %d | %d | %d | %s |\n", from.name, to.name, field, n, answered, without, with, pair)
-			}
-		}
-	}
-	b.WriteString(crossVersions(es, trees, cache, fair))
-	b.WriteString(fallback(es, trees, cache, fair))
-	return b.String()
 }
 
 // crossVersions scores version files only on versions a Dockerfile gives.
@@ -313,31 +270,9 @@ func crossVersions(es []example, trees []*repoTree, cache string, fair scaffold.
 		with += count(is)
 		pair.add(was, is)
 	}
-	return fmt.Sprintf("| version files | dockerfile | runtime version | %d | %d | %d | %d | %s |\n", n, n, without, with, pair)
-}
-
-// fallback counts what the run-file rules add, and changes nothing else: with
-// them on, they are only asked when the code gives no answer.
-func fallback(es []example, trees []*repoTree, cache string, fair scaffold.Rules) string {
-	none, used, unlabeled := 0, 0, 0
-	for i, e := range es {
-		if e.Stratum == staticStratum {
-			continue
-		}
-		dir := e.dir(cache, "asis")
-		before := predict(dir, trees[i], fair)
-		if !before.GaveUp {
-			continue
-		}
-		none++
-		if predict(dir, trees[i], fair|scaffold.RunFileRules&^scaffold.RuleRunFilesFirst).FromRunFile {
-			used++
-			if _, ok := e.Labels["command"]; !ok {
-				unlabeled++
-			}
-		}
-	}
-	return fmt.Sprintf("\nAsked only when the code gives no answer (%d repos), run files give one for %d, %d of them without a command label.\n", none, used, unlabeled)
+	return "\n## Version files, across sources\n\nScored only where a Dockerfile also gives a version, in the full tree. *Without* is all rules but this one.\n\n" +
+		"| Reads | Scored on | Repos | Without | With | Paired |\n|---|---|---:|---:|---:|---|\n" +
+		fmt.Sprintf("| version files | Dockerfile | %d | %d | %d | %s |\n", n, without, with, pair)
 }
 
 func count(b bool) int {

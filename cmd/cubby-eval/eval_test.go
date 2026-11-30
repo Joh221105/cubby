@@ -271,25 +271,6 @@ func TestPaired(t *testing.T) {
 	}
 }
 
-func TestAnswerFrom(t *testing.T) {
-	e := example{Labels: map[string]label{"command": {Group: groupDirect}}, Commands: []command{
-		{"dockerfile", "asgi a b.py "}, {"readme_frontmatter", "python c.py "}, {"readme", "python d.py "},
-	}}
-	if got, ok := e.answerFrom("dockerfile", "entrypoint"); !ok || got != "a b.py" {
-		t.Errorf("entry from the Dockerfile = %q, %v", got, ok)
-	}
-	if got, ok := e.answerFrom("readme", "command"); !ok || got != "python c.py " {
-		t.Errorf("command from the README = %q, %v", got, ok)
-	}
-	if _, ok := e.answerFrom("procfile", "command"); ok {
-		t.Error("there is no Procfile")
-	}
-	e.Labels["command"] = label{Group: groupScript}
-	if _, ok := e.answerFrom("dockerfile", "command"); ok {
-		t.Error("a script-mediated label was used")
-	}
-}
-
 func write(t *testing.T, file, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {

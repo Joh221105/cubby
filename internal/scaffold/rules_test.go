@@ -15,8 +15,8 @@ import (
 	"github.com/Joh221105/cubby/internal/manifest"
 )
 
-// project folders, one or more per rule. off is the rule whose absence must
-// change the launch command; every draft must hold up either way.
+// ruleCases are project folders, one or more per rule. Without its rule, a
+// case must draft something else, and every draft must hold up either way.
 var ruleCases = []struct {
 	name  string
 	rule  Rules
@@ -127,6 +127,16 @@ var ruleCases = []struct {
 		name: "requires-python rules the default out", rule: RulePythonVersion,
 		files: map[string]string{"pyproject.toml": "[project]\nrequires-python = '>=3.9,<3.12'\n", "main.py": ""},
 		want:  Draft{RuntimeVersion: "3.11"},
+	},
+	{
+		name: ".nvmrc", rule: RuleVersionFiles,
+		files: map[string]string{"package.json": `{"scripts": {"start": "node x.js"}, "engines": {"node": ">=18"}}`, ".nvmrc": "v22.1.0\n"},
+		want:  Draft{RuntimeVersion: "22"},
+	},
+	{
+		name: ".tool-versions", rule: RuleVersionFiles,
+		files: map[string]string{"requirements.txt": "", "main.py": "", ".tool-versions": "nodejs 22.1.0\npython 3.13.1\n"},
+		want:  Draft{RuntimeVersion: "3.13"},
 	},
 	{
 		name: ".python-version", rule: RuleVersionFiles,

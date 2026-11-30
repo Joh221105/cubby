@@ -15,8 +15,6 @@ import (
 type pyEntry struct {
 	framework string
 	file      pyFile
-	// Where to start it from and as what module, when a run file says so.
-	base, module string
 }
 
 var (
@@ -177,11 +175,8 @@ func (p *project) launchPython(d *Draft, e pyEntry) bool {
 		if app.name == "" {
 			app = e.file.app[""]
 		}
-		base, mod, ok := e.base, e.module, e.module != ""
-		if !ok {
-			base = p.importBase(e.file)
-			mod, ok = dotted(file, base)
-		}
+		base := p.importBase(e.file)
+		mod, ok := dotted(file, base)
 		if !ok {
 			base = path.Dir(file)
 			if mod, ok = dotted(file, base); !ok {
@@ -205,11 +200,6 @@ func (p *project) launchPython(d *Draft, e pyEntry) bool {
 		if app.name == "" {
 			d.Notes = append(d.Notes, "Couldn't see what "+file+" calls its app; check the name after the colon in [launch].run.")
 		}
-	default:
-		d.LaunchType = manifest.LaunchCLI
-		run(dir, "python "+shellPath(within(file, dir)))
-		d.RunGuessed = true
-		d.Notes = append(d.Notes, "Couldn't find a web framework; check [launch].run.")
 	}
 	return true
 }
