@@ -1,6 +1,6 @@
 # Manifest inference: dataset and baseline
 
-`cubby init` drafts a manifest with hand-written rules (`internal/scaffold`). This folder measures how good those rules are on public projects, to decide what to do about them. **There is no model here, and the result is that there shouldn't be one yet.**
+`cubby init` drafts a manifest with hand-written rules (`internal/scaffold`). This folder measures how good those rules are on public projects, and what changing them did. **There is no model here, and the result is that there shouldn't be one yet.**
 
 Files are only read. Nothing here runs, installs, imports, or builds a downloaded project. Whether an app actually starts was not measured.
 
@@ -14,7 +14,9 @@ Files are only read. Nothing here runs, installs, imports, or builds a downloade
 | `data/splits.json`, `data/test_manifest.json` | splits by owner; hashes of the test split |
 | `data/search_log.json`, `data/sample_log.json` | queries with their times, and rejection counts |
 | `gold/` | 52 repos answered by a model, **not human-verified**; see [`gold/REVIEW.md`](gold/REVIEW.md) |
-| `reports/` | results |
+| `reports/baseline_*`, `headroom_*` | the detector before the rules below, with the files labels come from in view |
+| `reports/rules_*`, `detector_*` | each rule's worth, and the detector now |
+| `reports/runfile_rules_dropped.md` | rules that were tried and taken out |
 | `../cmd/cubby-eval/` | runs the real detector and scores it |
 
 Only URLs, commits, license ids, paths, and derived values are committed. 237 of the 540 repos declare no license, so their files must not be redistributed. Treat everything the dataset links to as untrusted, and don't run it.
@@ -26,14 +28,15 @@ cache=/somewhere/outside/this/repo
 python3 -I ml/pipeline.py fetch --cache $cache       # pinned commits, about 500 MB
 python3 -I ml/pipeline.py label --cache $cache       # labels and withheld views
 python3 -I ml/pipeline.py check                      # the test split is unchanged
-go run ./cmd/cubby-eval -cache $cache -split test -out ml/reports/baseline_test
-go run ./cmd/cubby-eval -cache $cache -split train,dev -errors -out ml/reports/baseline_train_dev
+go run ./cmd/cubby-eval -cache $cache -split dev -ablation -cross -out ml/reports/rules_dev
+go run ./cmd/cubby-eval -cache $cache -split dev -errors -out ml/reports/detector_dev     # -rules none: before
+go run ./cmd/cubby-eval -cache $cache -split test -compare -out ml/reports/rules_test     # once, after review
 python3 -I ml/pipeline.py headroom --cache $cache    # entry-file rules, train and dev
 python3 -I ml/pipeline.py leaks --cache $cache       # what the withheld view still gives away
 for t in ml/tests/test_*.py; do python3 -I $t; done
 ```
 
-The harness refuses to run if any file differs from the dataset, and refuses to list individual errors on the test split. `search` and `sample` can't be repeated, since GitHub's results move. A repo its owner deletes is lost.
+The harness refuses to run if any file differs from the dataset, and on the test split refuses to list individual errors or to take rules apart. The `baseline_*` reports are from commit `d1c6c49`, whose harness scored direct labels on the full view. It doesn't any more: a detector that may read run files would be reading the answers. `search` and `sample` can't be repeated, since GitHub's results move. A repo its owner deletes is lost.
 
 ## Versions
 
@@ -66,7 +69,7 @@ The **withheld view** drops run files, CI and deploy config, editor and dev-cont
 - Command labels exist for 314 of 534 repos (59%) outside package.json, unevenly by framework, and only for documented projects. Where none is labeled the detector does worse: its launch target exists in 25% of those repos against 54% of labeled ones on train and dev. So accuracy here is probably flattering.
 - Near-duplicate removal (shared lines, 0.5) over-drops and under-drops: containment caught some unrelated pairs, and it did not catch the v1 spam template, whose pages share little text.
 
-## What the numbers say
+## What the numbers said before the rules
 
 Full tables: [`reports/baseline_test.md`](reports/baseline_test.md), [`reports/baseline_train_dev.md`](reports/baseline_train_dev.md). Intervals are 95% Wilson. Cells under 20 repos show only their size.
 
@@ -91,6 +94,47 @@ Entry files, `reports/headroom_train_dev.md`: in-sample, entry file only, with t
 
 The one-line rule gets most of the way; the fancier rule is worth 10 more repos of 139, on data it was written against. Labels are noisy at that scale, and no test was run.
 
+## The rules, measured
+
+Rules were written on train and chosen between on dev. The test split has not been run. Direct labels on the withheld view, from [`reports/rules_dev.md`](reports/rules_dev.md) and [`reports/rules_train.md`](reports/rules_train.md):
+
+| | Before | Now | Gained, lost |
+|---|---|---|---|
+| Entry file, dev | 15/45, 33.3% [21.4, 47.9] | 34/45, 75.6% [61.3, 85.8] | +19 −0 |
+| Command, dev | 10/45, 22.2% [12.5, 36.3] | 28/45, 62.2% [47.6, 74.9] | +18 −0 |
+| Runtime version, dev | 10/35, 28.6% [16.3, 45.1] | 16/35, 45.7% [30.5, 61.8] | +6 −0 |
+| Entry file, train (in-sample) | 25/104, 24.0% [16.8, 33.1] | 80/104, 76.9% [68.0, 84.0] | +57 −2 |
+
+On dev the framework lookup, which is told the framework, gets 15 of 45 entry files and 11 of 45 commands. Other groups on dev: script-mediated entry files went from 13 to 20 of 24 (+7 −0), and static repos stayed at 12 of 12. A draft that names a file that isn't there went from 45 to 0 of 96, 4 of them because a draft now says what's missing instead. Drafts that give up went from 10 to 4 of 108; all four now say what's missing where they used to name a file that isn't there.
+
+What each rule is worth on dev, taking it out of the full set:
+
+| Rule | Entry file | Anything else it changes | Verdict |
+|---|---|---|---|
+| imports: the file that imports the framework and makes the app | −14, p=0.0001 | 19 more targets exist; script entry files −4, p=0.12, the same 4 as hidden-python | kept |
+| subfolders | −7, p=0.02 | 22 more targets exist; script entry files +4 −1 | kept |
+| hidden-python: a root package.json doesn't hide a Python app | −6, p=0.03 | script entry files −4, p=0.12 | kept: 6 direct labels against 4 that are Node |
+| django | −4, p=0.12 | 7 more targets exist; script entry files −1 | kept, within noise on labels |
+| node-entry: the file that listens | −3, p=0.25 | 3 more targets exist | kept, within noise |
+| gradio | −1, p=1 | 9 more targets exist | kept for the targets (p=0.004); no evidence on labels |
+| npm-dev | 0 | script entry files +3, p=0.25; 5 more targets exist | kept, within noise |
+| requires-python | 0 | runtime version +4, p=0.12 | kept, within noise |
+| version files | scored across sources only | +3 −0 of 7 versions given by a Dockerfile (train +2 −1 of 8) | kept, within noise |
+| no-placeholder | 0 | 4 drafts give up rather than name a missing file | kept; it's about honesty, and can't gain a label |
+| not-one-app | 0 | flags 6 of 7 libraries and 9 of 10 multi-service repos, and 3 of 89 and 10 of 86 others | kept; many of the "others" do hold two services that no document mentions |
+| Dockerfile, Procfile, README | | across sources: +2 −2 and +2 −3 of 39, train and dev; 0 answers where the code had none, on dev | **dropped** ([`reports/runfile_rules_dropped.md`](reports/runfile_rules_dropped.md)) |
+
+Read these with care:
+
+- Dev chose between variants (which of a Python and a Node app comes first, how to choose a version, whether run files come first, last, or not at all), and the ranking idea came from `headroom_train_dev.md`, which was written looking at dev. So the dev numbers are somewhat optimistic. Many rows are compared, with no correction.
+- Python only, in effect. Direct labels on dev are 40 Python of 45. Nothing here is evidence about Node beyond script-mediated labels.
+- Source files can't be withheld. 48 of 151 views still name the launch line in one, in a comment or a docstring (which the detector skips) or in code (which it doesn't).
+- For 13 of 22 Flask repos on train and 6 of 10 on dev, the file is right and the launcher isn't: projects say `python app.py` or gunicorn. Cubby needs its own port, which `flask run --port` takes and `app.run()` usually doesn't, so the draft stays as it is and scores as wrong.
+- A run file isn't the one right answer: 9 of the 28 train repos with a Dockerfile and a README name different files in each.
+- Whether a drafted app starts was still not measured.
+
+All 426 train and dev drafts, on both views, parse, and validate as written or once the settings they say are missing are added.
+
 ## Recommendation
 
-Rules first, no model now. Read Dockerfiles, Procfiles, and READMEs when they're there, add Django and Gradio rules, look in subfolders, use the framework a file imports to choose the entry, and stop drafting `MyApp`. Then measure again. Whether anything is left for a model can't be told from this data: the labels are noisy, the labeled repos are the documented ones, and the test split is small.
+Rules, and still no model. The remaining misses on dev's 45 direct labels are 10 wrong files, 1 not drafted, and 6 launchers; several of the files are repos with more than one app, where one command isn't the answer. Whether anything is left for a model can't be told from this data: the labels are noisy, the labeled repos are the documented ones, and the test split is small.
