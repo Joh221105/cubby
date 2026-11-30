@@ -232,7 +232,7 @@ func (f *DeviceFlow) post(ctx context.Context, path string, form url.Values, v a
 	req.Header.Set("User-Agent", "Cubby")
 	resp, err := f.HTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("reaching GitHub: %w", err)
+		return fmt.Errorf("reaching GitHub (check your internet connection): %w", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck // read-only
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOAuthAnswer))

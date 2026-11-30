@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -426,56 +427,147 @@ func TestSigningOutWhileARefreshIsBeingSavedWins(t *testing.T) {
 	}
 }
 
-type fullStore struct {
+// lockedStore can be read, but not changed, while locked.
+type lockedStore struct {
 	memoryStore
-	full atomic.Bool
+	locked atomic.Bool
 }
 
-func (f *fullStore) Save(t github.Token) error {
-	if f.full.Load() {
-		return errors.New("the keychain is locked")
+var errLocked = errors.New("the keychain is locked")
+
+func (l *lockedStore) Save(t github.Token) error {
+	if l.locked.Load() {
+		return errLocked
 	}
-	return f.memoryStore.Save(t)
+	return l.memoryStore.Save(t)
+}
+
+func (l *lockedStore) Delete() error {
+	if l.locked.Load() {
+		return errLocked
+	}
+	return l.memoryStore.Delete()
 }
 
 // GitHub has retired the old token by then, so the new one is all there is.
-func TestARefreshThatCantBeSavedIsStillUsed(t *testing.T) {
+func TestARefreshThatCantBeSavedIsUsedByThisProcess(t *testing.T) {
 	var requests atomic.Int64
 	gh := githubtest.New(t)
 	gh.OnToken = func() { requests.Add(1) }
-	store := &fullStore{}
+	store := &lockedStore{}
 	s := session(gh, store)
 	if err := s.SignIn(expired()); err != nil {
 		t.Fatal(err)
 	}
-	store.full.Store(true)
+	store.locked.Store(true)
 	for range 2 {
-		if token, err := s.Token(testContext(t)); err != nil || token != githubtest.Token {
-			t.Errorf("Token() = %q, %v; want the new token", token, err)
+		if token, err := s.Token(testContext(t)); err != nil || token != githubtest.Token || !s.SignedIn() {
+			t.Errorf("Token() = %q, %v (signed in: %v); want the new token", token, err, s.SignedIn())
 		}
 	}
 	if n := requests.Load(); n != 1 {
 		t.Errorf("%d refreshes, want 1", n)
 	}
-	store.full.Store(false)
-	if _, err := s.Token(testContext(t)); err != nil {
-		t.Error(err)
-	}
-	eventuallySaved(t, store, "ghr_refreshed")
 
-	// Signing out forgets an unsaved token too.
-	if err := s.SignIn(expired()); err != nil {
-		t.Fatal(err)
-	}
-	store.full.Store(true)
-	if _, err := s.Token(testContext(t)); err != nil {
-		t.Error(err)
-	}
-	if err := s.SignOut(); err != nil {
+	// It doesn't outlast the sign-in, even when another process signs out.
+	if err := store.memoryStore.Delete(); err != nil {
 		t.Fatal(err)
 	}
 	if token, err := s.Token(testContext(t)); !errors.Is(err, github.ErrNotSignedIn) {
-		t.Errorf("after signing out: Token() = %q, %v; want ErrNotSignedIn", token, err)
+		t.Errorf("after signing out elsewhere: Token() = %q, %v; want ErrNotSignedIn", token, err)
+	}
+}
+
+// A sign-in that's over is over for this process even if the store can't be
+// changed to say so, and GitHub isn't asked about it again.
+func TestASignInThatIsOverWhenTheStoreCantBeChanged(t *testing.T) {
+	gone := expired()
+	gone.RefreshExpiry = time.Now().Add(-time.Minute)
+	for name, c := range map[string]struct {
+		token   github.Token
+		refused int64 // how many refreshes GitHub is asked for
+	}{
+		"rejected": {expired(), 1},
+		"expired":  {gone, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int64
+			gh := githubtest.New(t)
+			gh.TokenError = "bad_refresh_token"
+			gh.OnToken = func() { requests.Add(1) }
+			store := &lockedStore{}
+			s := session(gh, store)
+			if err := s.SignIn(c.token); err != nil {
+				t.Fatal(err)
+			}
+			store.locked.Store(true)
+			start := time.Now()
+			for range 4 {
+				if _, err := s.Token(testContext(t)); !errors.Is(err, github.ErrNotSignedIn) || s.SignedIn() {
+					t.Errorf("Token() = %v (signed in: %v), want ErrNotSignedIn", err, s.SignedIn())
+				}
+			}
+			if n := requests.Load(); n != c.refused {
+				t.Errorf("%d refreshes, want %d", n, c.refused)
+			}
+			if took := time.Since(start); took > 3*time.Second {
+				t.Errorf("took %v, so each call waited for another process", took)
+			}
+
+			// Signing in again works once the store does.
+			store.locked.Store(false)
+			fresh := c.token
+			fresh.Expiry = time.Now().Add(time.Hour)
+			if err := s.SignIn(fresh); err != nil {
+				t.Fatal(err)
+			}
+			if token, err := s.Token(testContext(t)); err != nil || token != fresh.Access || !s.SignedIn() {
+				t.Errorf("after signing in: Token() = %q, %v (signed in: %v)", token, err, s.SignedIn())
+			}
+		})
+	}
+}
+
+// exitingTransport ends the goroutine using it, as a panic would unwind it.
+type exitingTransport struct{}
+
+func (exitingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	runtime.Goexit()
+	return nil, nil
+}
+
+func TestARefreshThatDiesDoesntHangItsCallers(t *testing.T) {
+	gh := githubtest.New(t)
+	s := session(gh, &memoryStore{})
+	if err := s.SignIn(expired()); err != nil {
+		t.Fatal(err)
+	}
+	s.Flow.HTTP = &http.Client{Transport: exitingTransport{}}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if token, err := s.Token(ctx); !errors.Is(err, github.ErrCantRenew) {
+		t.Errorf("Token() = %q, %v; want ErrCantRenew", token, err)
+	}
+	s.Flow.HTTP = http.DefaultClient
+	if token, err := s.Token(testContext(t)); err != nil || token != githubtest.Token {
+		t.Errorf("the next Token() = %q, %v; want a refreshed token", token, err)
+	}
+}
+
+func TestOnlyBeingOfflineIsBlamedOnTheConnection(t *testing.T) {
+	for _, offline := range []bool{true, false} {
+		gh := githubtest.New(t)
+		if gh.TokenError = "surprise"; offline {
+			gh.Close()
+		}
+		s := session(gh, &memoryStore{})
+		if err := s.SignIn(expired()); err != nil {
+			t.Fatal(err)
+		}
+		_, err := s.Token(testContext(t))
+		if !errors.Is(err, github.ErrCantRenew) || strings.Contains(err.Error(), "internet connection") != offline {
+			t.Errorf("offline = %v: Token() = %v", offline, err)
+		}
 	}
 }
 

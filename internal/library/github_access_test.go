@@ -145,6 +145,33 @@ func TestSignedOutIsNotAccessLost(t *testing.T) {
 	}
 }
 
+// Not being able to record that the sign-in ended doesn't change what it
+// means.
+func TestASignInThatEndsWithTheKeychainLockedIsNotAccessLost(t *testing.T) {
+	for name, gone := range map[string]bool{"rejected": false, "expired": true} {
+		t.Run(name, func(t *testing.T) {
+			lib, _, auth, session := privateTextbook(t)
+			auth.TokenError = "bad_refresh_token"
+			token := github.Token{Access: githubtest.Token, Refresh: "ghr_test", Expiry: time.Now().Add(-time.Hour)}
+			if gone {
+				token.RefreshExpiry = time.Now().Add(-time.Minute)
+			}
+			if err := session.SignIn(token); err != nil {
+				t.Fatal(err)
+			}
+			session.Store = readOnly{session.Store}
+			if err := lib.CheckUpdates(context.Background()); !errors.Is(err, ErrNeedsSignIn) || accessLost(t, lib) {
+				t.Errorf("CheckUpdates() = %v, access lost = %v; want ErrNeedsSignIn", err, accessLost(t, lib))
+			}
+		})
+	}
+}
+
+type readOnly struct{ github.CredentialStore }
+
+func (readOnly) Save(github.Token) error { return errors.New("the keychain is locked") }
+func (readOnly) Delete() error           { return errors.New("the keychain is locked") }
+
 // A public repository that's gone is gone for everyone, signed in or not.
 func TestAPublicRepositoryThatDisappearsIsLost(t *testing.T) {
 	ctx := context.Background()

@@ -40,11 +40,9 @@ type Session struct {
 		err   error
 		at    time.Time
 	}
-	// unsaved is a token that couldn't be saved over replaced, which GitHub
-	// has retired. It's used, and saving it retried, while replaced is still
-	// what's saved.
-	unsaved  *Token
-	replaced Token
+	// When the store can't be changed, kept stands in for what it still
+	// holds, stored, until that changes or the process ends.
+	stored, kept Token
 }
 
 // refresh is one refresh, shared by everyone who needs a token meanwhile.
@@ -58,7 +56,7 @@ type refresh struct {
 // Errors from a sign-in that couldn't be renewed, but isn't over.
 var (
 	// ErrCantRenew means trying again later can work.
-	ErrCantRenew = errors.New("couldn't renew your GitHub sign-in; check your internet connection and try again")
+	ErrCantRenew = errors.New("couldn't renew your GitHub sign-in; try again later")
 	// ErrSignInUnusable means trying again won't help.
 	ErrSignInUnusable = errors.New("Cubby can't renew your GitHub sign-in; sign out of GitHub, then sign in again") //nolint:staticcheck // starts with a name
 )
@@ -86,22 +84,10 @@ func (s *Session) Token(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	s.mu.Lock()
-	t, err := s.load()
-	if err != nil || !t.needsRefresh() {
-		s.mu.Unlock()
-		return t.Access, err
-	}
-	f := s.flight
+	token, f, err := s.join(ctx)
 	if f == nil {
-		f = &refresh{done: make(chan struct{})}
-		s.flight = f
-		// Once GitHub has answered, the old refresh token is spent, so this
-		// mustn't stop with its caller.
-		go s.run(context.WithoutCancel(ctx), f)
+		return token, err
 	}
-	s.mu.Unlock()
-
 	select {
 	case <-f.done:
 		return f.token, f.err
@@ -110,19 +96,39 @@ func (s *Session) Token(ctx context.Context) (string, error) {
 	}
 }
 
+// join returns the token to use or, if it needs refreshing, the refresh to
+// wait for, starting one if there's none.
+func (s *Session) join(ctx context.Context) (string, *refresh, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, err := s.load()
+	if err != nil || !t.needsRefresh() {
+		return t.Access, nil, err
+	}
+	if s.flight == nil {
+		s.flight = &refresh{done: make(chan struct{}), err: ErrCantRenew}
+		// Once GitHub has answered, the old refresh token is spent, so this
+		// mustn't stop with its caller.
+		go s.run(context.WithoutCancel(ctx), s.flight)
+	}
+	return "", s.flight, nil
+}
+
 func (s *Session) run(ctx context.Context, f *refresh) {
 	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
 	defer cancel()
+	defer func() { // even if the refresh panics
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.flight = nil
+		close(f.done)
+	}()
 	f.token, f.err = s.refresh(ctx)
-	s.mu.Lock()
-	s.flight = nil
-	s.mu.Unlock()
-	close(f.done)
 }
 
 // refresh renews the saved token. Only one runs at a time.
 func (s *Session) refresh(ctx context.Context) (string, error) {
-	t, err := s.startRefresh()
+	t, err := s.reload()
 	if err != nil || !t.needsRefresh() {
 		return t.Access, err
 	}
@@ -145,20 +151,11 @@ func (s *Session) refresh(ctx context.Context) (string, error) {
 	return t.orElse(err)
 }
 
-// startRefresh returns the token to refresh, or the answer if there's no
-// need to ask GitHub: a token that's current, or an error.
-func (s *Session) startRefresh() (Token, error) {
+// reload is load for callers that don't hold mu.
+func (s *Session) reload() (Token, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, err := s.load()
-	switch {
-	case err != nil || !t.needsRefresh():
-		return t, err
-	case !t.refreshable():
-		s.unsaved = nil
-		return Token{}, errors.Join(ErrNotSignedIn, s.Store.Delete())
-	}
-	return t, nil
+	return s.load()
 }
 
 // recentFailure is why refreshing t failed a moment ago, if it did.
@@ -183,13 +180,7 @@ func (s *Session) keep(old, fresh Token) (string, error) {
 	case err == nil && !saved.same(old):
 		return saved.orElse(ErrCantRenew)
 	}
-	if s.unsaved == nil {
-		s.replaced = old
-	}
-	s.unsaved = &fresh // until it's saved; GitHub has already retired the old one
-	if s.Store.Save(fresh) == nil {
-		s.unsaved = nil
-	}
+	_ = s.save(fresh) // if it can't be, signing in again is only needed after a restart
 	return fresh.Access, nil
 }
 
@@ -224,30 +215,34 @@ func (s *Session) settle(rejected Token, cause error, last bool) (token string, 
 	// Not deleted: the other process may still be waiting for GitHub's
 	// answer, and has to tell this from the user signing out.
 	saved.Rejected = true
-	s.unsaved = nil
-	return "", true, errors.Join(ErrNotSignedIn, cause, s.Store.Save(saved))
+	return "", true, errors.Join(ErrNotSignedIn, cause, s.save(saved))
+}
+
+// save replaces the stored token, or if the store can't be changed, stands
+// the new one in for it. mu must be held.
+func (s *Session) save(t Token) error {
+	err := s.Store.Save(t)
+	if err != nil {
+		if stored, loadErr := s.Store.Load(); loadErr == nil {
+			s.stored, s.kept = stored, t
+		}
+	}
+	return err
 }
 
 // current returns the token in use, even a rejected one. mu must be held.
 func (s *Session) current() (Token, error) {
 	t, err := s.Store.Load()
-	if errors.Is(err, ErrNotSignedIn) || (err == nil && s.unsaved != nil && !t.same(s.replaced)) {
-		s.unsaved = nil // signed out, or in again, elsewhere
+	if err == nil && t.same(s.stored) {
+		t = s.kept
 	}
-	if err != nil || s.unsaved == nil {
-		return t, err
-	}
-	fresh := *s.unsaved
-	if s.Store.Save(fresh) == nil {
-		s.unsaved = nil
-	}
-	return fresh, nil
+	return t, err
 }
 
-// load is current without rejected tokens. mu must be held.
+// load is current without sign-ins that are over. mu must be held.
 func (s *Session) load() (Token, error) {
 	t, err := s.current()
-	if err == nil && t.Rejected {
+	if err == nil && (t.Rejected || (t.expired() && !t.refreshable())) {
 		err = ErrNotSignedIn
 	}
 	if err != nil {
@@ -264,15 +259,20 @@ func (t Token) same(u Token) bool {
 
 // orElse returns t's access token if it hasn't expired, and otherwise err.
 func (t Token) orElse(err error) (string, error) {
-	if t.Rejected || (!t.Expiry.IsZero() && !time.Now().Before(t.Expiry)) {
+	if t.Rejected || t.expired() {
 		return "", err
 	}
 	return t.Access, nil
 }
 
-// needsRefresh reports whether t has expired or is about to.
+func (t Token) expired() bool {
+	return !t.Expiry.IsZero() && !time.Now().Before(t.Expiry)
+}
+
+// needsRefresh reports whether t can be renewed and has expired or is about
+// to.
 func (t Token) needsRefresh() bool {
-	return !t.Expiry.IsZero() && !time.Now().Add(refreshMargin).Before(t.Expiry)
+	return !t.Expiry.IsZero() && !time.Now().Add(refreshMargin).Before(t.Expiry) && t.refreshable()
 }
 
 // refreshable reports whether t can be renewed.
@@ -280,25 +280,27 @@ func (t Token) refreshable() bool {
 	return t.Refresh != "" && (t.RefreshExpiry.IsZero() || !time.Now().After(t.RefreshExpiry))
 }
 
-// SignedIn reports whether a token is saved that GitHub hasn't rejected.
+// SignedIn reports whether a sign-in is saved that isn't over.
 func (s *Session) SignedIn() bool {
-	t, err := s.Store.Load()
-	return err == nil && !t.Rejected
+	_, err := s.reload()
+	return err == nil
 }
 
 // SignIn saves the token a finished device flow returned.
 func (s *Session) SignIn(t Token) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.unsaved = nil
-	return s.Store.Save(t)
+	err := s.Store.Save(t)
+	if err == nil {
+		s.stored, s.kept = Token{}, Token{}
+	}
+	return err
 }
 
 // SignOut forgets the saved token.
 func (s *Session) SignOut() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.unsaved = nil
 	return s.Store.Delete()
 }
 
