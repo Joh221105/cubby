@@ -50,7 +50,8 @@ type runner interface {
 type instance struct {
 	runner   // nil if preparing it failed
 	prepared chan struct{}
-	cancel   func() // abandons preparing it
+	cancel   func()        // abandons preparing it
+	gone     chan struct{} // closed once it's no longer registered
 	url      string
 	open     manifest.OpenMode
 	logPath  string
@@ -75,6 +76,22 @@ type instance struct {
 	starting bool // being prepared, or not yet answering
 	stopping bool // Stop was pressed
 	failed   bool // never got ready
+}
+
+// newInstance is an instance about to be prepared. cancel abandons that.
+func newInstance(cancel func()) *instance {
+	return &instance{prepared: make(chan struct{}), gone: make(chan struct{}), cancel: cancel, starting: true}
+}
+
+// ending reports whether the app, which has been prepared, has exited or is
+// being ended. The caller holds Library.mu.
+func (i *instance) ending() bool {
+	select {
+	case <-i.Done():
+		return true
+	default:
+		return i.stopping || i.failed
+	}
 }
 
 // Stop stops the app, waiting for it to be prepared or to give up first.
@@ -141,7 +158,7 @@ func (lib *Library) Launch(ctx context.Context, id string) (Launched, error) {
 func (lib *Library) start(ctx context.Context, id string) (*instance, Launched, error) {
 	prepareCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	inst := &instance{prepared: make(chan struct{}), cancel: cancel, starting: true}
+	inst := newInstance(cancel)
 	other, err := lib.claim(ctx, id, inst)
 	if err != nil {
 		return nil, Launched{}, err
@@ -164,7 +181,7 @@ func (lib *Library) start(ctx context.Context, id string) (*instance, Launched, 
 		if inst.stopping {
 			err = fmt.Errorf("launching %s: %w", id, ErrStopped)
 		}
-		delete(lib.running, id)
+		lib.unregister(id, inst)
 	}
 	close(inst.prepared)
 	lib.mu.Unlock()
@@ -178,7 +195,8 @@ func (lib *Library) start(ctx context.Context, id string) (*instance, Launched, 
 
 // claim registers inst as the app's running instance. If the app is already
 // running, claim returns that instance instead, waiting while it's being
-// prepared; if preparing it fails, inst takes its place.
+// prepared. If that fails, or the instance is ending, inst takes its place
+// once it's gone.
 func (lib *Library) claim(ctx context.Context, id string, inst *instance) (*instance, error) {
 	for {
 		lib.mu.Lock()
@@ -192,17 +210,32 @@ func (lib *Library) claim(ctx context.Context, id string, inst *instance) (*inst
 			lib.mu.Unlock()
 			return nil, nil
 		}
+		wait := other.prepared
+		select {
+		case <-other.prepared:
+			if !other.ending() {
+				lib.mu.Unlock()
+				return other, nil
+			}
+			wait = other.gone
+		default:
+		}
 		lib.mu.Unlock()
 
 		select {
-		case <-other.prepared:
-			if other.runner != nil {
-				return other, nil
-			}
+		case <-wait:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
+}
+
+// unregister removes inst from the running apps. The caller holds mu.
+func (lib *Library) unregister(id string, inst *instance) {
+	if lib.running[id] == inst {
+		delete(lib.running, id)
+	}
+	close(inst.gone)
 }
 
 // prepareLaunch starts the app's current version as inst.
@@ -389,9 +422,7 @@ func (lib *Library) watch(id string, inst *instance) {
 	exitErr := inst.Err()
 	lib.mu.Lock()
 	reason := inst.endReason(exitErr)
-	if lib.running[id] == inst {
-		delete(lib.running, id)
-	}
+	lib.unregister(id, inst)
 	lib.mu.Unlock()
 	lib.recordEnd(inst, reason, exitErr)
 	lib.notify()
