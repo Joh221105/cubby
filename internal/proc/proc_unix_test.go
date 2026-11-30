@@ -207,3 +207,18 @@ func TestStopKillsAProgramThatIgnoresIt(t *testing.T) {
 	}
 	assertGone(t, g.Pid(), "the stubborn program")
 }
+
+// macOS won't signal a group whose processes have all exited but haven't been
+// reaped yet. Stop must treat that as already stopped.
+func TestStopWhileTheProgramIsExiting(t *testing.T) {
+	for i := range 200 {
+		g, err := Start(exec.Command("/bin/sleep", "0.01"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10*time.Millisecond + time.Duration(i%40)*100*time.Microsecond)
+		if err := g.Stop(); err != nil {
+			t.Fatalf("Stop() = %v on try %d, want nil", err, i)
+		}
+	}
+}

@@ -46,6 +46,11 @@ func (s *sysGroup) signal(pid int, sig syscall.Signal) error {
 	if errors.Is(err, syscall.ESRCH) {
 		return nil // the group is already empty
 	}
+	if errors.Is(err, syscall.EPERM) && sig == syscall.SIGTERM {
+		// macOS also says this of a group that has exited but hasn't been
+		// reaped, so find out by waiting for it.
+		return nil
+	}
 	return err
 }
 

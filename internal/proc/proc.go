@@ -125,7 +125,13 @@ func (g *Group) Stop() error {
 	err = g.sys.kill(g.Pid())
 	g.mu.Unlock()
 	if err != nil {
-		return err
+		// Killing can also fail because the group is already exiting.
+		select {
+		case <-g.done:
+			return nil
+		case <-time.After(outputDelay + time.Second):
+			return err
+		}
 	}
 	<-g.done
 	return nil
