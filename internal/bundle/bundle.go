@@ -32,10 +32,6 @@ const Ext = ".cubby"
 // Format is the version of the file layout this package writes and reads.
 const Format = 1
 
-// MaxSize caps the total size of a bundle's files once unpacked, so a small
-// file can't fill the disk.
-const MaxSize = 4 << 30
-
 const (
 	headerName = "cubby.json"
 	filesDir   = "files/"
@@ -126,8 +122,7 @@ func Read(path, dst string) (Header, error) {
 	if err != nil {
 		return Header{}, err
 	}
-	limits := archive.Limits{MaxBytes: MaxSize, MaxEntries: archive.DefaultLimits.MaxEntries}
-	err = archive.Unpack(dst, limits, func(folder *archive.Folder) error {
+	err = archive.Unpack(dst, archive.DefaultLimits, func(folder *archive.Folder) error {
 		for _, f := range h.Files {
 			if f.Kind == snapshot.KindLink {
 				if err := folder.Link(f.Path, f.Target); err != nil {
@@ -210,16 +205,17 @@ func readHeader(zr *zip.Reader) (Header, map[string]*zip.File, error) {
 
 // checkPath refuses paths and links that would reach outside the app.
 func checkPath(f snapshot.File) error {
-	top, _, _ := strings.Cut(f.Path, "/")
+	// A backslash is a separator on Windows, so the app would install
+	// differently there than its hash says.
 	if f.Path == "." || !filepath.IsLocal(filepath.FromSlash(f.Path)) || path.Clean(f.Path) != f.Path ||
-		strings.EqualFold(top, ".cubby") {
+		strings.Contains(f.Path, `\`) || snapshot.Reserved(f.Path) {
 		return fmt.Errorf("%w: unsafe path %q", ErrNotABundle, f.Path)
 	}
 	switch f.Kind {
 	case snapshot.KindFile, snapshot.KindExec:
 		return nil
 	case snapshot.KindLink:
-		if !snapshot.InsideRoot(f.Path, f.Target) {
+		if !snapshot.InsideRoot(f.Path, f.Target) || strings.Contains(f.Target, `\`) {
 			return fmt.Errorf("%w: %s links outside the app", ErrNotABundle, f.Path)
 		}
 		return nil

@@ -73,6 +73,13 @@ func recordExecs(f *Folder, dst string, execs []snapshot.File) error {
 	if err != nil {
 		return err
 	}
+	// Links don't exist yet, but callers will see them: one beside the only
+	// folder means it isn't the top.
+	for _, l := range f.links {
+		if path.Dir(l.name) == "." {
+			top = dst
+		}
+	}
 	prefix, err := filepath.Rel(dst, top)
 	if err != nil {
 		return err
@@ -84,11 +91,15 @@ func recordExecs(f *Folder, dst string, execs []snapshot.File) error {
 	if err != nil {
 		return err
 	}
-	err = f.File(path.Join(prefix, snapshot.IndexPath), bytes.NewReader(record), 0o644)
-	if errors.Is(err, fs.ErrExist) {
-		return nil // the archive has a .cubby folder of its own
-	}
-	return err
+	return f.File(path.Join(prefix, snapshot.IndexPath), bytes.NewReader(record), 0o644)
+}
+
+// inCubbyFolder reports whether an entry is in the .cubby folder at the
+// archive's root, or of the folder wrapping its contents.
+func inCubbyFolder(name string) bool {
+	name = path.Clean(strings.ReplaceAll(name, `\`, "/"))
+	_, unwrapped, _ := strings.Cut(name, "/")
+	return snapshot.Reserved(name) || snapshot.Reserved(unwrapped)
 }
 
 // unpackTar unpacks a tar stream into f and returns the executables in it.
@@ -101,6 +112,14 @@ func unpackTar(tr *tar.Reader, f *Folder) ([]snapshot.File, error) {
 		}
 		if err != nil {
 			return nil, err
+		}
+		if !hasExecBits && inCubbyFolder(hdr.Name) {
+			// Copy would believe the archive's own record, and never copies
+			// this folder anyway.
+			if err := f.skip(hdr.Size); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:

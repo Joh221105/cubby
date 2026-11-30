@@ -5,10 +5,11 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 
@@ -102,10 +103,30 @@ func TestExtractRecordsExecutablesOnWindows(t *testing.T) {
 		t.Errorf("recorded %+v, %v; want bin/run", s, err)
 	}
 
-	for _, own := range []string{"repo-abc123/.cubby", "repo-abc123/.cubby/files.json"} {
-		withOwn := slices.Concat(entries, []tarEntry{{name: own, body: "its own"}})
-		if err := ExtractTarGz(bytes.NewReader(tarGz(t, withOwn)), filepath.Join(t.TempDir(), "out")); err != nil {
+	// The archive's own record is never the one Copy reads.
+	for _, own := range []string{".cubby", ".cubby/files.json", ".Cubby/files.json", ".cubby./files.json"} {
+		entries := []tarEntry{{name: "repo-abc123/" + own, body: "its own"}, {name: "repo-abc123/readme", body: "hi"}}
+		dst := filepath.Join(t.TempDir(), "out")
+		if err := ExtractTarGz(bytes.NewReader(tarGz(t, entries)), dst); err != nil {
 			t.Errorf("an archive holding %s: %v", own, err)
+		}
+		if _, err := snapshot.ReadIndex(filepath.Join(dst, "repo-abc123")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("an archive holding %s: ReadIndex() = %v, want no record", own, err)
+		}
+	}
+
+	// The record goes where OnlyChild says the app is, links included.
+	if runtime.GOOS != "windows" {
+		dst := filepath.Join(t.TempDir(), "out")
+		if err := ExtractTarGz(bytes.NewReader(tarGz(t, append(entries, tarEntry{name: "link", link: "repo-abc123"}))), dst); err != nil {
+			t.Fatal(err)
+		}
+		top, err := OnlyChild(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s, err := snapshot.ReadIndex(top); err != nil || len(s.Files) != 1 || s.Files[0].Path != "repo-abc123/bin/run" {
+			t.Errorf("recorded %+v, %v; want repo-abc123/bin/run", s, err)
 		}
 	}
 }

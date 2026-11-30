@@ -90,6 +90,9 @@ func (f *Folder) File(name string, r io.Reader, perm fs.FileMode) (err error) {
 		return err
 	}
 	out, err := f.root.OpenFile(filepath.FromSlash(name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	if errors.Is(err, fs.ErrExist) {
+		return taken(name)
+	}
 	if err != nil {
 		return err
 	}
@@ -135,7 +138,7 @@ func (f *Folder) createLinks() error {
 	for _, l := range f.links {
 		switch err := f.root.Symlink(filepath.FromSlash(l.target), filepath.FromSlash(l.name)); {
 		case errors.Is(err, fs.ErrExist):
-			return fmt.Errorf("%s is listed both as a link and as something else", l.name)
+			return taken(l.name)
 		case err != nil:
 			return snapshot.LinkError(l.name, err)
 		}
@@ -161,9 +164,10 @@ func (f *Folder) mkdirAll(name string) error {
 		if statErr != nil {
 			return statErr
 		}
-		if info.IsDir() {
-			err = nil
+		if !info.IsDir() {
+			return taken(name)
 		}
+		err = nil
 	}
 	if err != nil {
 		return err
@@ -187,6 +191,10 @@ func (f *Folder) grow(size int64) error {
 	}
 	f.bytes += size
 	return nil
+}
+
+func taken(name string) error {
+	return fmt.Errorf("%s is listed more than once, perhaps in different capitals or as both a file and a folder", name)
 }
 
 func gigabytes(n int64) string {

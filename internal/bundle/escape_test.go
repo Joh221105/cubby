@@ -7,13 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/Joh221105/cubby/internal/archive/archivetest"
 	"github.com/Joh221105/cubby/internal/snapshot"
 )
 
@@ -44,15 +43,28 @@ var chained = map[string][]snapshot.File{
 	"a file before its link":   {file("a/evil"), symlink("a", "dir")},
 	"another case of its link": {symlink("A", "."), symlink("a/B", ".."), file("a/b/evil")},
 	// a/b/up is the app folder, so going up from there leaves it.
-	"a link through a link": {symlink("a/b/up", "../.."), symlink("out", "a/b/up/../..")},
+	"a link through a link":          {symlink("a/b/up", "../.."), symlink("out", "a/b/up/../..")},
+	"a dangling link through a link": {symlink("a/b/up", "../.."), symlink("out", "a/b/up/../missing")},
 }
 
 func TestReadRefusesCubbysOwnFolder(t *testing.T) {
-	for _, path := range []string{".cubby/files.json", ".Cubby/files.json", ".cubby", "."} {
+	for _, path := range []string{".cubby/files.json", ".Cubby/files.json", ".cubby", ".cubby./x", ".cubby /x", ".cub\u200cby/x", "."} {
 		name := filepath.Join(t.TempDir(), "app.cubby")
 		write(t, name, string(bundleOf(t, []snapshot.File{file("cubby.toml"), file(path)})))
 		if _, err := Read(name, filepath.Join(t.TempDir(), "app")); !errors.Is(err, ErrNotABundle) {
 			t.Errorf("Read() of a bundle holding %s = %v, want ErrNotABundle", path, err)
+		}
+	}
+}
+
+// Windows would turn these into folders, and the app's hash would no longer
+// be the one in the header.
+func TestReadRefusesBackslashes(t *testing.T) {
+	for _, f := range []snapshot.File{file(`a\b`), symlink("link", `a\b`)} {
+		name := filepath.Join(t.TempDir(), "app.cubby")
+		write(t, name, string(bundleOf(t, []snapshot.File{f})))
+		if _, err := Read(name, filepath.Join(t.TempDir(), "app")); !errors.Is(err, ErrNotABundle) {
+			t.Errorf("Read() of a bundle holding %+v = %v, want ErrNotABundle", f, err)
 		}
 	}
 }
@@ -150,36 +162,15 @@ func bundleOf(t testing.TB, files []snapshot.File) []byte {
 	return buf.Bytes()
 }
 
-// assertContained fails if parent holds anything but the app folder, or if a
+// assertContained fails if anything but the app folder is in parent, or if a
 // link in the app leads out of it.
 func assertContained(t *testing.T, parent string) {
 	t.Helper()
-	entries, err := os.ReadDir(parent)
+	escapes, err := archivetest.Escapes(parent, "app")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range entries {
-		if e.Name() != "app" {
-			t.Errorf("%s was created outside the app folder", e.Name())
-		}
-	}
-	root, err := filepath.EvalSymlinks(filepath.Join(parent, "app"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.Type()&fs.ModeSymlink == 0 {
-			return err
-		}
-		if end, err := filepath.EvalSymlinks(p); err == nil && end != root && !strings.HasPrefix(end, root+string(filepath.Separator)) {
-			t.Errorf("%s leads to %s, outside the app folder", p, end)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
+	for _, e := range escapes {
+		t.Error(e)
 	}
 }

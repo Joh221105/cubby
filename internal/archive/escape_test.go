@@ -3,13 +3,14 @@ package archive
 import (
 	"archive/zip"
 	"bytes"
-	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/Joh221105/cubby/internal/archive/archivetest"
 )
 
 func TestExtractRefusesChainedLinks(t *testing.T) {
@@ -25,9 +26,10 @@ func TestExtractRefusesChainedLinks(t *testing.T) {
 		"a file before its link":   {{name: "a/evil", body: "x"}, {name: "a", link: "dir"}},
 		"another case of its link": {{name: "A", link: "."}, {name: "a/B", link: ".."}, {name: "a/b/evil", body: "x"}},
 		// a/b/up is the root, so going up from there leaves it.
-		"a link through a link": {{name: "a/b/up", link: "../.."}, {name: "out", link: "a/b/up/../.."}},
-		"an empty link":         {{name: "out", linkTo: true}},
-		"an endless link":       {{name: "out", link: strings.Repeat("a/", 5000) + "a"}},
+		"a link through a link":          {{name: "a/b/up", link: "../.."}, {name: "out", link: "a/b/up/../.."}},
+		"a dangling link through a link": {{name: "a/b/up", link: "../.."}, {name: "out", link: "a/b/up/../missing"}},
+		"an empty link":                  {{name: "out", linkTo: true}},
+		"an endless link":                {{name: "out", link: strings.Repeat("a/", 5000) + "a"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			parent := t.TempDir()
@@ -65,37 +67,36 @@ func TestExtractKeepsLinksLikeNodes(t *testing.T) {
 	}
 }
 
-// assertContained fails if parent holds anything but the folder "out",
-// or if a link in that folder leads out of it.
+// assertContained fails if anything but the folder "out" is in parent, or if
+// a link in it leads out of it.
 func assertContained(t *testing.T, parent string) {
 	t.Helper()
-	entries, err := os.ReadDir(parent)
+	escapes, err := archivetest.Escapes(parent, "out")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range entries {
-		if e.Name() != "out" {
-			t.Errorf("%s was created outside the folder", e.Name())
-		}
+	for _, e := range escapes {
+		t.Error(e)
 	}
-	root, err := filepath.EvalSymlinks(filepath.Join(parent, "out"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return
+}
+
+func TestExtractExplainsClashingNames(t *testing.T) {
+	clashes := [][]tarEntry{
+		{{name: "a", body: "x"}, {name: "a", body: "y"}},
+		{{name: "a", body: "x"}, {name: "a/b", body: "y"}},
+		{{name: "a/b", body: "x"}, {name: "a", body: "y"}},
 	}
-	if err != nil {
-		t.Fatal(err)
+	if runtime.GOOS != "windows" {
+		clashes = append(clashes, []tarEntry{{name: "a", body: "x"}, {name: "a", link: "b"}})
 	}
-	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.Type()&fs.ModeSymlink == 0 {
-			return err
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		clashes = append(clashes, []tarEntry{{name: "Read.me", body: "x"}, {name: "read.me", body: "y"}})
+	}
+	for _, entries := range clashes {
+		err := ExtractTarGz(bytes.NewReader(tarGz(t, entries)), filepath.Join(t.TempDir(), "out"))
+		if err == nil || !strings.Contains(err.Error(), "more than once") {
+			t.Errorf("%+v: error = %v", entries, err)
 		}
-		if end, err := filepath.EvalSymlinks(p); err == nil && end != root && !strings.HasPrefix(end, root+string(filepath.Separator)) {
-			t.Errorf("%s leads to %s, outside the folder", p, end)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -110,6 +111,7 @@ func FuzzExtractTarGz(f *testing.F) {
 		{{name: "a", link: "."}, {name: "a/b", link: ".."}, {name: "a/b/evil", body: "x"}},
 		{{name: "A", link: "."}, {name: "a/b", link: ".."}, {name: "a/b/evil", body: "x"}},
 		{{name: "a/b/up", link: "../.."}, {name: "out", link: "a/b/up/../.."}},
+		{{name: "a/b/up", link: "../.."}, {name: "out", link: "a/b/up/../missing"}},
 	} {
 		// Fuzzing the tar rather than the gzip around it lets mutations
 		// reach the entries.
