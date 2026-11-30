@@ -21,8 +21,8 @@ const (
 type Session struct {
 	ID        int64
 	AppID     string
-	VersionID int64
-	PID       int // 0 for static sites, which Cubby serves itself
+	VersionID int64 // 0 once that version has been removed
+	PID       int   // 0 for static sites, which Cubby serves itself
 	Port      int
 	StartedAt time.Time
 	// ProcessStartedAt is the OS's record of when the process started, used
@@ -115,13 +115,14 @@ func (s *Store) sessions(ctx context.Context, where string) ([]Session, error) {
 	var out []Session
 	for rows.Next() {
 		var sess Session
-		var pid, port, processStarted, endedAt, exitCode sql.NullInt64
+		var version, pid, port, processStarted, endedAt, exitCode sql.NullInt64
 		var logPath, reason, tail sql.NullString
 		var startedAt int64
-		if err := rows.Scan(&sess.ID, &sess.AppID, &sess.VersionID, &pid, &port, &startedAt, &processStarted,
+		if err := rows.Scan(&sess.ID, &sess.AppID, &version, &pid, &port, &startedAt, &processStarted,
 			&logPath, &endedAt, &exitCode, &reason, &tail); err != nil {
 			return nil, err
 		}
+		sess.VersionID = version.Int64
 		sess.PID, sess.Port = int(pid.Int64), int(port.Int64)
 		sess.StartedAt = time.UnixMilli(startedAt)
 		if processStarted.Valid {
