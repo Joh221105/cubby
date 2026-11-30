@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"howett.net/plist"
@@ -50,6 +51,7 @@ type runner interface {
 type instance struct {
 	runner   // nil if preparing it failed
 	prepared chan struct{}
+	watched  sync.Once     // its place in Library.watchers is given up
 	cancel   func()        // abandons preparing it
 	gone     chan struct{} // closed once it's no longer registered
 	url      string
@@ -104,6 +106,19 @@ func (i *instance) Stop() error {
 	return i.runner.Stop()
 }
 
+// alive reports whether the app is still running after Stop.
+func (i *instance) alive() bool {
+	if i.runner == nil {
+		return false // it never started
+	}
+	select {
+	case <-i.Done():
+		return false
+	default:
+		return true
+	}
+}
+
 // endReason classifies how the launch ended, given its exit error. The
 // caller holds Library.mu.
 func (i *instance) endReason(exitErr error) store.EndReason {
@@ -130,7 +145,7 @@ var ErrStillEnding = errors.New("the last launch is still ending; if it doesn't 
 
 // endingWait is how long a launch waits for the one before it to end: longer
 // than stopping an app takes, including its grace period.
-var endingWait = proc.DefaultGrace + 10*time.Second
+var endingWait = proc.DefaultGrace + proc.DefaultKillWait + 5*time.Second
 
 // Launch starts the app's current version and, for a web server, waits until
 // it answers. If the app is already running, Launch returns its URL instead
@@ -447,7 +462,7 @@ func waitReady(ctx context.Context, inst *instance) error {
 
 // watch waits for an app to exit, however it exits, and updates the library.
 func (lib *Library) watch(id string, inst *instance) {
-	defer lib.watchers.Done()
+	defer lib.unwatch(inst)
 	<-inst.Done()
 	inst.cleanup()
 	exitErr := inst.Err()
@@ -457,6 +472,11 @@ func (lib *Library) watch(id string, inst *instance) {
 	lib.mu.Unlock()
 	lib.recordEnd(inst, reason, exitErr)
 	lib.notify()
+}
+
+// unwatch gives up inst's place in watchers, once.
+func (lib *Library) unwatch(inst *instance) {
+	inst.watched.Do(lib.watchers.Done)
 }
 
 // IsRunning reports whether the app is running, starting, or stopping.
