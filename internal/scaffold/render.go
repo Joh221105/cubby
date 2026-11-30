@@ -20,26 +20,39 @@ func Render(d Draft) []byte {
 	return []byte(strings.TrimLeft(out, "\n"))
 }
 
+// quote writes s as a TOML string.
+func quote(s string) string {
+	return strconv.Quote(plainText(s))
+}
+
 var manifestTemplate = template.Must(template.New("cubby.toml").Funcs(template.FuncMap{
-	// TOML basic strings share Go's escapes for what we write.
-	"q": func(v any) string { return strconv.Quote(fmt.Sprint(v)) },
+	// TOML basic strings share Go's escapes once control characters are gone.
+	"q":       func(v any) string { return quote(fmt.Sprint(v)) },
+	"comment": plainText,
 	"list": func(items []string) string {
 		quoted := make([]string, len(items))
 		for i, item := range items {
-			quoted[i] = strconv.Quote(item)
+			quoted[i] = quote(item)
 		}
 		return "[" + strings.Join(quoted, ", ") + "]"
 	},
 	"env": func(vars []EnvVar) string {
 		pairs := make([]string, len(vars))
 		for i, v := range vars {
-			pairs[i] = v.Name + " = " + strconv.Quote(v.Value)
+			pairs[i] = v.Name + " = " + quote(v.Value)
 		}
 		return "{ " + strings.Join(pairs, ", ") + " }"
 	},
 }).Parse(`
 # cubby.toml tells Cubby how to install and launch this app.
 # Check it with ` + "`cubby validate`" + `, then add the app with ` + "`cubby import`" + `.
+{{- if .Notes}}
+#
+# This is a draft. Check:
+{{- range .Notes}}
+#  - {{comment .}}
+{{- end}}
+{{- end}}
 schema = 1
 
 [app]
@@ -53,7 +66,7 @@ summary = {{q .Summary}}
 # network = "none"         # none | optional | required, shown before install
 
 [runtime]
-kind = {{q .Kind}}  # native | static | python | node
+{{if .Kind}}kind = {{q .Kind}}{{else}}# kind = "python"{{end}}  # native | static | python | node
 {{- if .RuntimeVersion}}
 version = {{q .RuntimeVersion}}
 {{- end}}
@@ -73,12 +86,18 @@ run = {{q .SetupRun}}
 {{- end}}
 {{if not (or .MacOSRun .WindowsRun)}}
 [launch]
-type = {{q .LaunchType}}  # window | web-server | static-site | cli
+{{if .LaunchType}}type = {{q .LaunchType}}{{else}}# Missing: how the app starts.
+# type = "web-server"{{end}}  # window | web-server | static-site | cli
 {{- if .Root}}
 root = {{q .Root}}  # the folder Cubby serves
 {{- end}}
 {{- if .Run}}
 run = {{q .Run}}
+{{- else if not .Root}}
+# run = "python app.py"
+{{- end}}
+{{- if .Port}}
+port = {{.Port}}  # the app always listens here
 {{- end}}
 {{- if .Env}}
 # Cubby's values under the app's own names. $CUBBY_PORT is a free port and

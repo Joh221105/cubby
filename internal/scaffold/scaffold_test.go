@@ -51,7 +51,7 @@ var projects = map[string]struct {
 		},
 	},
 	"streamlit": {
-		files: map[string]string{"requirements.txt": "streamlit\npandas\n", "app.py": ""},
+		files: map[string]string{"requirements.txt": "streamlit\npandas\n", "app.py": "import streamlit as st\n"},
 		check: func(t *testing.T, d Draft) {
 			if !strings.HasPrefix(d.Run, "streamlit run app.py --server.port $CUBBY_PORT") {
 				t.Errorf("Run = %q, want a streamlit command", d.Run)
@@ -78,6 +78,9 @@ var projects = map[string]struct {
 			if len(d.Notes) == 0 {
 				t.Error("no notes for a project Detect couldn't identify")
 			}
+			if strings.Join(d.Missing, " ") != "runtime.kind launch.type launch.run" {
+				t.Errorf("Missing = %v, want everything it couldn't tell", d.Missing)
+			}
 		},
 	},
 }
@@ -95,11 +98,7 @@ func TestDetectAndRender(t *testing.T) {
 			}
 			p.check(t, d)
 
-			out := Render(d)
-			m, diags := manifest.Parse(out, manifest.Options{})
-			if diags.HasErrors() || m == nil {
-				t.Fatalf("rendered manifest is invalid:\n%v\n%s", diags, out)
-			}
+			assertSound(t, d)
 		})
 	}
 }

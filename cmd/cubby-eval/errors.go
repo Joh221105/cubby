@@ -21,17 +21,17 @@ func category(e example, p prediction) string {
 	packages := path.Base(entry) == "package.json" || path.Base(predicted.Entry) == "package.json"
 	switch {
 	case kind.Flagged:
-		return "gave up: no dependency file or page where it looks"
+		return "gave up: didn't recognize the project"
 	case kind.Value != labelKind && kind.Value == "node":
 		return "root package.json hides a " + labelKind + " app"
 	case kind.Value != labelKind:
 		return "wrong runtime: " + kind.Value + " for " + labelKind
+	case p.GaveUp:
+		return "gave up: right runtime, no file to start"
 	case !p.HasCommand:
 		return "other"
 	case predicted.Launcher == "python" && launcher == "django":
-		return "no rule for django"
-	case predicted.Launcher == "python" && e.Stratum == "gradio":
-		return "no rule for gradio (guesses main.py)"
+		return "didn't see it's django"
 	case predicted.Launcher == "python" && launcher != "python":
 		return "dependency list doesn't name the framework it uses (" + launcher + ")"
 	case predicted.Entry == entry && predicted.Launcher == launcher:
@@ -55,15 +55,20 @@ type categoryCount struct {
 	ByStratum map[string]int `json:"by_stratum"`
 }
 
-// countCategories tallies command errors, most common first.
-func countCategories(es []example, ps []prediction) []categoryCount {
+// countCategories tallies command errors, most common first, each group over
+// the view it's scored on.
+func countCategories(es []example, views map[string][]prediction) []categoryCount {
 	byName := make(map[[2]string]*categoryCount)
 	for i, e := range es {
 		l, ok := e.Labels["command"]
 		if !ok || l.Group == groupLeaky || e.Stratum == staticStratum {
 			continue
 		}
-		name := category(e, ps[i])
+		view := "asis"
+		if l.Group == groupDirect {
+			view = "withheld"
+		}
+		name := category(e, views[view][i])
 		if name == "" {
 			continue
 		}

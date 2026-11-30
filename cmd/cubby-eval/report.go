@@ -15,11 +15,12 @@ type labelSet struct {
 	About string
 }
 
+// The full view is never scored on direct labels: the detector reads the
+// Dockerfiles, Procfiles, and READMEs those labels come from.
 var labelSets = []labelSet{
-	{"Headline: direct labels", "asis", groupDirect, "A Dockerfile, Procfile, or README spells out what is started (\"uvicorn app.main:app\"). The detector reads none of these."},
-	{"Script-mediated labels", "asis", groupScript, "A README or Dockerfile says \"npm start\" or \"npm run dev\", and package.json says what that means. The detector reads package.json too, so this partly measures agreement with itself."},
+	{"Headline: direct labels, withheld view", "withheld", groupDirect, "A Dockerfile, Procfile, or README spells out what is started (\"uvicorn app.main:app\"). Those files, and every other that says how to run the project, are removed before the detector looks, and its rules for them are off. How much still leaks is in withheld_leaks.json."},
+	{"Script-mediated labels", "asis", groupScript, "A README or Dockerfile says \"npm start\" or \"npm run dev\", and package.json says what that means. The detector reads package.json too, so this partly measures agreement with itself. Its rules for run files are off."},
 	{"Leaky labels", "asis", groupLeaky, "package.json is the only source. Not evidence of anything but consistency."},
-	{"Withheld view, direct labels", "withheld", groupDirect, "The same direct labels, with the files that say how to run the project removed. How much still leaks is measured in withheld_leaks.json."},
 }
 
 // headlineFields need real inference. diagnosticFields can mostly be answered
@@ -45,6 +46,7 @@ type setReport struct {
 type viewReport struct {
 	View        string   `json:"view"`
 	SchemaValid estimate `json:"schema_valid"`
+	Sound       estimate `json:"schema_valid_once_filled_in"`
 	GaveUp      estimate `json:"gave_up"`
 	// The rest is over non-static repos.
 	TargetExists    estimate `json:"launch_target_exists"`
@@ -189,6 +191,7 @@ func scoreView(view string, es []example, ps []prediction) viewReport {
 	for i, e := range es {
 		p := ps[i]
 		r.SchemaValid.add(p.SchemaValid)
+		r.Sound.add(p.Sound)
 		r.GaveUp.add(p.GaveUp)
 		if e.Stratum == staticStratum {
 			r.Static.add(p.Fields["runtime_kind"].Value == "static")
@@ -223,20 +226,20 @@ func (r report) markdown() string {
 		fmt.Fprintf(&b, "\n## %s\n\n%s Static repos aren't scored.\n\n", labelSets[i].Name, labelSets[i].About)
 		writeFields(&b, s.Fields, headlineFields)
 	}
-	b.WriteString("\n## Diagnostics (direct labels)\n\nThese follow almost entirely from the framework. Read them only against the trivial answer.\n\n")
+	b.WriteString("\n## Diagnostics (direct labels, withheld view)\n\nThese follow almost entirely from the framework. Read them only against the trivial answer.\n\n")
 	writeFields(&b, r.Sets[0].Fields, diagnosticFields)
 
 	b.WriteString("\n## Every repo\n\n")
-	b.WriteString("*Gave up* is the share drafted with the placeholder command `MyApp`. ")
+	b.WriteString("*Gave up* is the share drafted without a launch command, saying what's missing (before these rules, with the placeholder `MyApp`). ")
 	b.WriteString("*Launch target exists* is over non-static repos: the file the drafted command starts is in the repo, or the package script is in package.json. ")
-	b.WriteString("It says nothing about whether the app runs. For the withheld view the draft is made from the withheld files but checked against the whole repo. ")
+	b.WriteString("It says nothing about whether the app runs. *as shipped* also reads run files; nothing on that row is compared with a label. For the withheld view the draft is made from the withheld files but checked against the whole repo. ")
 	b.WriteString("A static draft's target exists by construction, so static repos are left out.\n\n")
-	b.WriteString("| View | Schema valid | Gave up | Launch target exists | ...where a command is labeled | ...where none is |\n|---|---|---|---|---|---|\n")
+	b.WriteString("| View | Valid as written | Valid once filled in | Gave up | Launch target exists | ...where a command is labeled | ...where none is | Static repos called static |\n|---|---|---|---|---|---|---|---|\n")
 	for _, v := range r.Views {
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", v.View, v.SchemaValid, v.GaveUp, v.TargetExists, v.TargetLabeled, v.TargetUnlabeled)
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", v.View, v.SchemaValid, v.Sound, v.GaveUp, v.TargetExists, v.TargetLabeled, v.TargetUnlabeled, v.Static)
 	}
 
-	b.WriteString("\n## By framework (direct labels, as `cubby init` sees the repo)\n\n| Framework | Repos |")
+	b.WriteString("\n## By framework (direct labels, withheld view)\n\n| Framework | Repos |")
 	for _, f := range headlineFields {
 		fmt.Fprintf(&b, " %s |", f)
 	}

@@ -4,13 +4,14 @@
 package scaffold
 
 import (
-	"bufio"
-	"encoding/json"
-	"os"
+	"cmp"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Joh221105/cubby/internal/manifest"
 )
@@ -32,7 +33,17 @@ type Draft struct {
 	MacOSRun       string // native apps: per-platform executables
 	WindowsRun     string
 	Env            []EnvVar
+	Port           string // set when the app always listens on one port
 	Exclude        []string
+	// Missing lists the settings Detect had no answer for. They're left out
+	// of the rendered manifest, so it doesn't validate until they're added.
+	Missing []string
+	// VersionGuessed and RunGuessed mark values that are only a default, and
+	// NotOneApp says why the project may not be a single app to launch.
+	VersionGuessed bool
+	RunGuessed     bool
+	NotOneApp      string
+	RunFrom        string // the file the launch command follows, if a run file
 	// Notes are guesses worth checking, shown to the author after writing.
 	Notes []string
 }
@@ -49,30 +60,31 @@ const (
 )
 
 // Detect drafts a manifest for the project in dir. author becomes part of the
-// app's ID, as in "dev.<author>.<folder>".
+// app's ID, as in "dev.<author>.<folder>". It only reads files, and only a
+// bounded number of them.
 func Detect(dir, author string) Draft {
-	p := project{dir: dir}
+	return DetectWith(dir, author, AllRules)
+}
+
+// DetectWith is Detect with only some of its rules, for measuring them.
+func DetectWith(dir, author string, rules Rules) Draft {
+	p := openProject(dir, rules)
+	defer p.close()
+	return p.draft(filepath.Base(dir), author)
+}
+
+func (p *project) draft(folder, author string) Draft {
 	d := Draft{
-		ID:      "dev." + slug(author) + "." + slug(filepath.Base(dir)),
+		ID:      "dev." + slug(author) + "." + slug(folder),
 		Name:    p.readmeTitle(),
 		Version: "1.0.0",
 	}
 	if d.Name == "" {
-		d.Name = title(filepath.Base(dir))
+		d.Name = cmp.Or(title(folder), "My App")
 	}
-
-	switch {
-	case p.exists("package.json"):
-		p.detectNode(&d)
-	case p.pythonRequirements() != "":
-		p.detectPython(&d)
-	case p.nativeExecutables(&d):
-		d.Kind, d.LaunchType = manifest.RuntimeNative, manifest.LaunchWindow
-	case p.staticRoot() != "":
-		d.Kind, d.LaunchType, d.Root = manifest.RuntimeStatic, manifest.LaunchStaticSite, p.staticRoot()
-	default:
-		d.Kind, d.LaunchType, d.Run = manifest.RuntimeNative, manifest.LaunchWindow, "MyApp"
-		d.Notes = append(d.Notes, "Couldn't tell what kind of app this is; fill in [runtime] and [launch].")
+	p.detectApp(&d)
+	if p.rules.has(RuleNotOneApp) {
+		p.flagNotOneApp(&d)
 	}
 
 	for _, dir := range []string{"dist", "build", "data", "frontend/dist"} {
@@ -86,70 +98,150 @@ func Detect(dir, author string) Draft {
 	return d
 }
 
-func (p project) detectNode(d *Draft) {
-	var pkg struct {
-		Version         string            `json:"version"`
-		Description     string            `json:"description"`
-		Scripts         map[string]string `json:"scripts"`
-		Engines         map[string]string `json:"engines"`
-		Dependencies    map[string]string `json:"dependencies"`
-		DevDependencies map[string]string `json:"devDependencies"`
+func (p *project) detectApp(d *Draft) {
+	if p.rules.has(RuleRunFilesFirst) && p.followRunFile(d) {
+		return
 	}
-	_ = json.Unmarshal(p.read("package.json"), &pkg) // a broken package.json just means fewer guesses
-	has := func(dep string) bool { return pkg.Dependencies[dep] != "" || pkg.DevDependencies[dep] != "" }
-
-	d.Kind, d.RuntimeVersion = manifest.RuntimeNode, majorVersion(pkg.Engines["node"], defaultNode)
-	if isSemver(pkg.Version) {
-		d.Version = pkg.Version
-	}
-	d.Summary = pkg.Description
-	d.SetupRun = npmSetup(p, "", pkg.Scripts["build"] != "")
-
-	switch {
-	case has("electron"):
-		d.LaunchType, d.Run = manifest.LaunchWindow, "npx electron ."
-	case pkg.Scripts["start"] != "":
-		d.LaunchType, d.Run = manifest.LaunchWebServer, "npm start"
-		// Setup already builds; don't rebuild on every launch.
-		if strings.Contains(pkg.Scripts["start"], "build") && pkg.Scripts["serve"] != "" {
-			d.Run = "npm run serve"
+	before := *d
+	p.guessApp(d)
+	// Run files are often out of date or about something else, so they're
+	// only followed when the code doesn't say.
+	if len(d.Missing) > 0 || d.RunGuessed {
+		guess := *d
+		if *d = before; !p.followRunFile(d) {
+			*d = guess
 		}
-		d.Env = []EnvVar{{"PORT", "$CUBBY_PORT"}}
-		d.Notes = append(d.Notes, "Guessed the server reads its port from PORT; check [launch].env.")
-	case has("vite"):
-		d.LaunchType, d.Run = manifest.LaunchWebServer, "npm run preview -- --port $CUBBY_PORT --strictPort"
-	default:
-		d.LaunchType, d.Run = manifest.LaunchCLI, "node index.js"
-		d.Notes = append(d.Notes, "No start script found; check [launch].run.")
 	}
 }
 
-func (p project) detectPython(d *Draft) {
+func (p *project) followRunFile(d *Draft) bool {
+	h, from, ok := p.runFileHint()
+	if !ok || !p.launchHint(d, h) || d.Run == "" || d.RunGuessed {
+		return false
+	}
+	d.RunFrom = from
+	d.Notes = append(d.Notes, "The launch command follows "+from+", changed to use Cubby's port.")
+	return true
+}
+
+func (p *project) guessApp(d *Draft) {
+	entry, hasEntry := pyEntry{}, false
+	if p.rules.has(RuleImports) {
+		entry, hasEntry = p.pythonEntry()
+	}
 	req := p.pythonRequirements()
-	d.Kind, d.RuntimeVersion, d.Requirements = manifest.RuntimePython, defaultPython, req
-	d.Notes = append(d.Notes, "Python version "+defaultPython+" is a guess; check [runtime].version.")
-	deps := strings.ToLower(string(p.read(req)))
-	codeDir := filepath.ToSlash(filepath.Dir(req)) // where the app's code probably lives
-	cd := ""
-	if codeDir != "." {
-		cd = "cd " + codeDir + " && "
+	nodeDir, hasNode := p.nodeDir()
+	if hasNode && hasEntry && p.rules.has(RuleHiddenPython) {
+		hasNode = p.nodeFirst(nodeDir, entry)
 	}
-
 	switch {
-	case strings.Contains(deps, "streamlit"):
-		d.LaunchType, d.Run = manifest.LaunchWebServer, cd+"streamlit run app.py --server.port $CUBBY_PORT --server.headless true"
-	case strings.Contains(deps, "uvicorn") || strings.Contains(deps, "fastapi"):
-		d.LaunchType, d.Run = manifest.LaunchWebServer, cd+"python -m uvicorn "+p.asgiModule(codeDir)+":app --port $CUBBY_PORT"
-	case strings.Contains(deps, "flask"):
-		d.LaunchType, d.Run = manifest.LaunchWebServer, cd+"flask run --port $CUBBY_PORT"
+	case hasNode:
+		p.detectNode(d, nodeDir)
+	case req != "" || hasEntry:
+		p.detectPython(d, entry, hasEntry)
+	case p.nativeExecutables(d):
+		d.Kind, d.LaunchType = manifest.RuntimeNative, manifest.LaunchWindow
+	case p.staticRoot() != "":
+		d.Kind, d.LaunchType, d.Root = manifest.RuntimeStatic, manifest.LaunchStaticSite, p.staticRoot()
 	default:
-		d.LaunchType, d.Run = manifest.LaunchCLI, cd+"python main.py"
-		d.Notes = append(d.Notes, "Couldn't find a web framework; check [launch].run.")
+		d.Notes = append(d.Notes, "Couldn't tell what kind of app this is; fill in [runtime] and [launch].")
+		if p.rules.has(RuleNoPlaceholder) {
+			d.Missing = []string{"runtime.kind", "launch.type", "launch.run"}
+			return
+		}
+		d.Kind, d.LaunchType, d.Run = manifest.RuntimeNative, manifest.LaunchWindow, "MyApp"
+		d.Missing = []string{"launch.run"}
 	}
+}
 
+// nodeFirst decides between a Node package and a Python app in one project. A
+// package in a subfolder is usually the Python app's frontend, and one with no
+// server or site of its own only holds tools, such as a formatter.
+func (p *project) nodeFirst(dir string, entry pyEntry) bool {
+	return dir == "." && p.packageJSON(dir).isWeb() && entry.file.depth > 0
+}
+
+// launchHint drafts the launch a run file describes.
+func (p *project) launchHint(d *Draft, h startHint) bool {
+	if h.launcher == "npm" {
+		if !safePath(h.dir) && h.dir != "." {
+			return false
+		}
+		p.detectNode(d, h.dir)
+		return d.Run != ""
+	}
+	if !safePath(h.file) {
+		return false
+	}
+	if h.launcher == "node" {
+		dir := p.packageDir(h.file)
+		pkg := p.packageJSON(dir)
+		d.Kind, d.RuntimeVersion = manifest.RuntimeNode, majorVersion(pkg.Engines["node"], defaultNode)
+		sub := dir
+		if dir == "." {
+			sub = ""
+		}
+		d.Summary, d.SetupRun = pkg.Description, npmSetup(p, sub, pkg.Scripts["build"] != "")
+		p.launchNodeFile(d, dir, pkg, h.file)
+		if sub != "" {
+			d.Run = "cd " + shellPath(sub) + " && " + d.Run
+		}
+		return true
+	}
+	f := parsePython(h.file, p.read(h.file))
+	e := pyEntry{file: f}
+	switch h.launcher {
+	case "streamlit", "gradio", "django":
+		e.framework = h.launcher
+	case "asgi", "wsgi":
+		e.framework = map[string]string{"asgi": "fastapi", "wsgi": "flask"}[h.launcher]
+		if h.attr != "" {
+			e.file.app[e.framework] = appObject{name: h.attr, factory: h.factory}
+		}
+		e.base, e.module = h.dir, h.module
+	case "python":
+		// Started as a script, it may still be an app Cubby can give a port.
+		for _, fw := range frameworks {
+			e.framework = fw
+			if (f.imports[fw] || f.app[fw].name != "") && fw != "django" && (fw == "streamlit" || e.starts()) {
+				break
+			}
+			e.framework = ""
+		}
+	}
+	p.pythonBase(d, h.file)
+	return p.launchPython(d, e)
+}
+
+// packageDir is the nearest folder at or above file with a package.json.
+func (p *project) packageDir(file string) string {
+	dir := path.Dir(file)
+	for dir != "." && !p.set[path.Join(dir, "package.json")] {
+		dir = path.Dir(dir)
+	}
+	return dir
+}
+
+// pythonBase fills in what any Python app needs, for the app in file, or for
+// the whole project when file is "".
+func (p *project) pythonBase(d *Draft, file string) {
+	d.Kind, d.Requirements = manifest.RuntimePython, p.pythonRequirements()
+	if file != "" {
+		d.Requirements = p.requirementsFor(file)
+	}
+	version, sure := p.pythonVersion(d.Requirements)
+	d.RuntimeVersion = version
+	if !sure {
+		d.VersionGuessed = true
+		d.Notes = append(d.Notes, "Python version "+version+" is a guess; check [runtime].version.")
+	}
 	// A Node frontend next to the Python code needs Node to build.
-	for _, front := range []string{"frontend", "web", "ui", "client"} {
-		if p.exists(front + "/package.json") {
+	fronts := []string{"frontend", "web", "ui", "client"}
+	if p.rules.has(RuleHiddenPython) && p.packageJSON(".").Scripts["build"] != "" {
+		fronts = []string{""}
+	}
+	for _, front := range fronts {
+		if p.set[path.Join(front, "package.json")] {
 			d.NodeTool = defaultNode
 			d.SetupRun = npmSetup(p, front, true)
 			break
@@ -157,52 +249,118 @@ func (p project) detectPython(d *Draft) {
 	}
 }
 
-// npmSetup is the setup command for the npm project in sub ("" for the root).
-func npmSetup(p project, sub string, build bool) string {
-	cmd := "npm install"
-	if p.exists(filepath.Join(sub, "package-lock.json")) {
-		cmd = "npm ci"
+func (p *project) detectPython(d *Draft, entry pyEntry, hasEntry bool) {
+	if hasEntry {
+		p.pythonBase(d, entry.file.path)
+		if p.launchPython(d, entry) {
+			return
+		}
+		p.missingRun(d)
+		return
 	}
-	if build {
-		cmd += " && npm run build"
+	p.pythonBase(d, "")
+	deps := strings.ToLower(string(p.read(d.Requirements)))
+	codeDir := path.Dir(d.Requirements) // where the app's code probably lives
+	cd := ""
+	if codeDir != "." {
+		cd = "cd " + shellPath(codeDir) + " && "
 	}
-	if sub != "" {
-		cmd = "cd " + sub + " && " + cmd
+
+	switch {
+	case strings.Contains(deps, "streamlit"):
+		d.LaunchType, d.Run = manifest.LaunchWebServer, cd+"streamlit run app.py --server.port $CUBBY_PORT --server.headless true"
+		p.requireTarget(d, path.Join(codeDir, "app.py"))
+	case strings.Contains(deps, "uvicorn") || strings.Contains(deps, "fastapi"):
+		module := p.asgiModule(codeDir)
+		d.LaunchType, d.Run = manifest.LaunchWebServer, cd+"python -m uvicorn "+module+":app --port $CUBBY_PORT"
+		p.requireTarget(d, path.Join(codeDir, strings.ReplaceAll(module, ".", "/")+".py"))
+	case strings.Contains(deps, "flask"):
+		d.LaunchType, d.Run = manifest.LaunchWebServer, cd+"flask run --port $CUBBY_PORT"
+		p.requireTarget(d, path.Join(codeDir, "app.py"), path.Join(codeDir, "wsgi.py"))
+	case p.rules.has(RuleDjango) && p.set[path.Join(codeDir, "manage.py")]:
+		p.launchPython(d, pyEntry{framework: "django", file: pyFile{path: path.Join(codeDir, "manage.py")}})
+	case p.rules.has(RuleGradio) && strings.Contains(deps, "gradio"):
+		p.launchPython(d, pyEntry{framework: "gradio", file: pyFile{path: path.Join(codeDir, "app.py")}})
+		p.requireTarget(d, path.Join(codeDir, "app.py"))
+	default:
+		d.LaunchType, d.Run = manifest.LaunchCLI, cd+"python main.py"
+		d.RunGuessed = true
+		d.Notes = append(d.Notes, "Couldn't find a web framework; check [launch].run.")
+		p.requireTarget(d, path.Join(codeDir, "main.py"))
 	}
-	return cmd
+}
+
+// requireTarget leaves the launch command out of the draft when none of the
+// files it would start is in the project.
+func (p *project) requireTarget(d *Draft, files ...string) {
+	if p.rules.has(RuleNoPlaceholder) && !slices.ContainsFunc(files, func(f string) bool { return p.set[f] }) {
+		p.missingRun(d)
+	}
+}
+
+// missingRun marks the launch as the author's to fill in.
+func (p *project) missingRun(d *Draft) {
+	if !p.rules.has(RuleNoPlaceholder) {
+		return
+	}
+	d.LaunchType, d.Run, d.Env, d.Port, d.RunGuessed = "", "", nil, "", false
+	d.Missing = []string{"launch.type", "launch.run"}
+	d.Notes = append(d.Notes, "Couldn't tell which file starts the app; fill in [launch].")
 }
 
 // nativeExecutables fills in per-platform targets for a .app bundle or .exe
 // at the project's root, and reports whether it found any.
-func (p project) nativeExecutables(d *Draft) bool {
-	entries, _ := os.ReadDir(p.dir) // unreadable means nothing found
-	for _, e := range entries {
-		switch strings.ToLower(filepath.Ext(e.Name())) {
+func (p *project) nativeExecutables(d *Draft) bool {
+	for _, name := range p.top {
+		switch strings.ToLower(path.Ext(name)) {
 		case ".app":
-			d.MacOSRun = e.Name()
+			d.MacOSRun = name
 		case ".exe":
-			d.WindowsRun = e.Name()
+			d.WindowsRun = name
 		}
 	}
 	return d.MacOSRun != "" || d.WindowsRun != ""
 }
 
 // staticRoot is the folder holding index.html, for plain HTML projects.
-func (p project) staticRoot() string {
+func (p *project) staticRoot() string {
 	for _, root := range []string{".", "public", "site", "docs", "www"} {
-		if p.exists(filepath.Join(root, "index.html")) {
+		if p.exists(path.Join(root, "index.html")) {
 			return root
+		}
+	}
+	if p.rules.has(RuleSubfolders) && !slices.ContainsFunc(p.files, otherSource.MatchString) {
+		for _, f := range p.files {
+			dir := path.Dir(f)
+			if path.Base(f) == "index.html" && strings.Count(f, "/") <= 2 && safePath(dir) {
+				return dir
+			}
 		}
 	}
 	return ""
 }
 
-// pythonRequirements finds the dependency file, at the root or one level down.
-func (p project) pythonRequirements() string {
-	for _, dir := range []string{".", "backend", "server", "api", "app"} {
+// otherSource is code in a language Cubby has no runtime for. A page in such a
+// project is probably served by it.
+var otherSource = regexp.MustCompile(`(?i)\.(go|rs|java|kt|cs|php|rb|swift|dart|c|cc|cpp|ex|exs|scala|lua|gd)$`)
+
+// codeDirs are where a backend usually lives.
+var codeDirs = []string{"backend", "server", "api", "app"}
+
+// pythonRequirements finds the project's dependency file: at the root, in a
+// folder a backend usually lives in, or else the shallowest there is.
+func (p *project) pythonRequirements() string {
+	for _, dir := range slices.Concat([]string{"."}, codeDirs) {
 		for _, name := range []string{"requirements.txt", "pyproject.toml"} {
-			if path := filepath.ToSlash(filepath.Join(dir, name)); p.exists(path) {
-				return path
+			if f := path.Join(dir, name); p.set[f] {
+				return f
+			}
+		}
+	}
+	if p.rules.has(RuleSubfolders) {
+		for _, f := range p.files {
+			if base := path.Base(f); (base == "requirements.txt" || base == "pyproject.toml") && strings.Count(f, "/") <= 2 && safePath(f) && !notAppPy.MatchString(f) {
+				return f
 			}
 		}
 	}
@@ -210,8 +368,8 @@ func (p project) pythonRequirements() string {
 }
 
 // asgiModule guesses the module holding the ASGI app ("app.main" or "main").
-func (p project) asgiModule(codeDir string) string {
-	if p.exists(filepath.Join(codeDir, "app", "main.py")) {
+func (p *project) asgiModule(codeDir string) string {
+	if p.exists(path.Join(codeDir, "app", "main.py")) {
 		return "app.main"
 	}
 	return "main"
@@ -220,28 +378,40 @@ func (p project) asgiModule(codeDir string) string {
 var heading = regexp.MustCompile(`^#\s+(.+?)\s*$`)
 
 // readmeTitle is the README's first heading, which usually names the app.
-func (p project) readmeTitle() string {
-	scanner := bufio.NewScanner(strings.NewReader(string(p.read("README.md"))))
-	for scanner.Scan() {
-		if m := heading.FindStringSubmatch(scanner.Text()); m != nil {
-			return m[1]
+func (p *project) readmeTitle() string {
+	if name := p.readmeName(); strings.EqualFold(name, "README.md") {
+		for line := range strings.Lines(string(p.read(name))) {
+			if m := heading.FindStringSubmatch(strings.TrimRight(line, "\r\n")); m != nil {
+				return plainText(m[1])
+			}
 		}
 	}
 	return ""
 }
 
-type project struct {
-	dir string
+// readmeName is the README at the project's root.
+func (p *project) readmeName() string {
+	for _, want := range []string{"README.md", "README.markdown", "README.rst", "README.txt", "README"} {
+		for _, name := range p.top {
+			if strings.EqualFold(name, want) && p.set[name] {
+				return name
+			}
+		}
+	}
+	return ""
 }
 
-func (p project) exists(rel string) bool {
-	_, err := os.Stat(filepath.Join(p.dir, filepath.FromSlash(rel)))
-	return err == nil
-}
-
-func (p project) read(rel string) []byte {
-	data, _ := os.ReadFile(filepath.Join(p.dir, filepath.FromSlash(rel))) // missing files read as empty
-	return data
+// plainText drops what can't be in a TOML string or comment.
+func plainText(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return ' '
+		}
+		if r == utf8.RuneError || unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s))
 }
 
 var versionDigits = regexp.MustCompile(`\d+`)
@@ -249,13 +419,13 @@ var versionDigits = regexp.MustCompile(`\d+`)
 // majorVersion pulls the major version out of a range such as ">=24" or
 // "^20.11", falling back to def.
 func majorVersion(spec, def string) string {
-	if m := versionDigits.FindString(spec); m != "" {
+	if m := versionDigits.FindString(spec); m != "" && m[0] != '0' && len(m) < 4 {
 		return m
 	}
 	return def
 }
 
-var semverPattern = regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`)
+var semverPattern = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
 
 func isSemver(v string) bool {
 	return semverPattern.MatchString(v)
@@ -290,7 +460,8 @@ func slug(s string) string {
 func title(s string) string {
 	words := strings.FieldsFunc(s, func(r rune) bool { return r == '-' || r == '_' || r == ' ' })
 	for i, w := range words {
-		words[i] = strings.ToUpper(w[:1]) + w[1:]
+		first, n := utf8.DecodeRuneInString(w)
+		words[i] = string(unicode.ToUpper(first)) + w[n:]
 	}
-	return strings.Join(words, " ")
+	return plainText(strings.Join(words, " "))
 }
