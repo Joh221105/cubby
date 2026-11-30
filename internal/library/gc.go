@@ -207,8 +207,13 @@ func (lib *Library) planVersions(plan *Cleanup, a store.App, keep, drop []store.
 }
 
 // planLeftovers adds the folders among an app's versions that no version
-// claims: half-finished imports, and versions whose removal was cut off.
+// claims: half-finished imports, and versions whose removal was cut off. If a
+// version's record is damaged, any of them could be its folder, so they all
+// stay.
 func (lib *Library) planLeftovers(plan *Cleanup, a store.App, versions []store.Version) {
+	if slices.ContainsFunc(versions, func(v store.Version) bool { _, sound := versionFolder(v); return !sound }) {
+		return
+	}
 	dir := lib.layout.App(a.ID)
 	entries, _ := os.ReadDir(dir) // unreadable means nothing to clean
 	for _, e := range entries {

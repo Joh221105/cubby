@@ -101,6 +101,22 @@ func TestVersionFoldersCantReachOutsideTheirApp(t *testing.T) {
 	}
 }
 
+// With one version's record damaged, there's no telling which folder is its,
+// so none of them is taken for a leftover.
+func TestCleanKeepsTheFolderOfADamagedVersion(t *testing.T) {
+	ctx := context.Background()
+	lib, _ := openLibrary(t)
+	v := importTextbook(t, lib, "1.0.0", "1.1.0", "1.2.0", "1.3.0")
+	dir := lib.versionDir(v[0])
+	if err := lib.store.Reinstalled(ctx, v[0].ID, "../../data", store.SetupReady); err != nil {
+		t.Fatal(err)
+	}
+	done, err := lib.FreeUpSpace(ctx)
+	assertCleanup(t, done, err, "version: Interactive Textbook 1.1.0")
+	assertExists(t, filepath.Join(dir, "site", "index.html"))
+	assertGone(t, lib.versionDir(v[1]))
+}
+
 // moveToAnotherDisk moves one of Cubby's folders elsewhere and leaves a link
 // to it, as people do to free up space.
 func moveToAnotherDisk(t *testing.T, root, name string) string {
