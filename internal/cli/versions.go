@@ -16,7 +16,7 @@ import (
 // errInUse explains why a command that changes the library can't run beside
 // the process that owns it.
 var errInUse = errors.New("your library is in use: Cubby is open, or another cubby command is running, and only one " +
-	"of them can change it at a time. Use the Cubby window instead, or quit Cubby and try again")
+	"of them can change it at a time. Quit Cubby, or wait for the command, and try again")
 
 // withLibrary opens the library for one command that changes it, and closes
 // it afterwards. While the desktop app or another command has it open, it
