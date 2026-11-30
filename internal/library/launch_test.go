@@ -17,9 +17,13 @@ import (
 	"github.com/Joh221105/cubby/internal/store"
 )
 
-// init adds helper modes to the ones TestMain runs.
+// init adds helper modes to the ones TestMain runs, and gives the tests'
+// apps ports of their own.
 func init() {
 	mode := os.Getenv(helperEnv)
+	if mode == "" {
+		isolatePorts()
+	}
 	if override := os.Getenv("GAME_MODE"); mode != "" && override != "" {
 		mode = override
 	}
@@ -32,6 +36,42 @@ func init() {
 		os.Exit(0)
 	default:
 		runPlatformHelper(mode, dataFile)
+	}
+}
+
+// portSlot holds this process's range of preferred ports until it exits.
+var portSlot net.Listener
+
+// productionPorts is where preferred ports are outside tests.
+var productionPorts = struct{ base, size int }{preferredPortBase, preferredPortRange}
+
+// isolatePorts moves preferred ports to a range no other test process is
+// using, since apps with the same ID would otherwise prefer the same port.
+// Each range's first port is never an app's; holding it reserves the range.
+func isolatePorts() {
+	const base, size, slots = 20000, 500, 40
+	for slot := range slots {
+		first := base + slot*size
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", first))
+		if err != nil {
+			continue
+		}
+		portSlot = l
+		preferredPortBase, preferredPortRange = first+1, size-1
+		return
+	}
+}
+
+// Apps keep their port across Cubby updates, so how it's derived mustn't
+// change (D-038).
+func TestPreferredPortsDontChange(t *testing.T) {
+	base, size := preferredPortBase, preferredPortRange
+	t.Cleanup(func() { preferredPortBase, preferredPortRange = base, size })
+	preferredPortBase, preferredPortRange = productionPorts.base, productionPorts.size
+	for id, want := range map[string]int{"dev.john.game": 44793, "dev.john.textbook": 44465} {
+		if got := preferredPort(id); got != want {
+			t.Errorf("preferredPort(%s) = %d, want %d", id, got, want)
+		}
 	}
 }
 

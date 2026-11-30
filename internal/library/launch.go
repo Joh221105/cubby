@@ -454,8 +454,9 @@ func executable(dir, run string) (string, error) {
 }
 
 // Preferred ports fall in 41000-48999, below the range macOS and Windows hand
-// out for outgoing connections (49152 and up).
-const (
+// out for outgoing connections (49152 and up). They change only in tests, which
+// several processes can run at once.
+var (
 	preferredPortBase  = 41000
 	preferredPortRange = 8000
 )
@@ -467,7 +468,7 @@ const (
 func preferredPort(appID string) int {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(appID)) // writing to a hash never fails
-	return preferredPortBase + int(h.Sum32()%preferredPortRange)
+	return preferredPortBase + int(h.Sum32()%uint32(preferredPortRange))
 }
 
 // claimPort picks the port inst's app gets and records it on inst, so that
