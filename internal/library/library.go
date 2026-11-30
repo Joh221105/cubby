@@ -204,10 +204,12 @@ func (lib *Library) Close() error {
 	}
 	lib.mu.Unlock()
 
-	var errs []error
-	for _, inst := range running {
-		errs = append(errs, inst.Stop())
+	errs := make([]error, len(running))
+	var stops sync.WaitGroup
+	for i, inst := range running {
+		stops.Go(func() { errs[i] = inst.Stop() })
 	}
+	stops.Wait()
 	lib.setups.Wait()
 	lib.watchers.Wait()
 	errs = append(errs, lib.store.Close())

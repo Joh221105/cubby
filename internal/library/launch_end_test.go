@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Joh221105/cubby/internal/layout"
 	"github.com/Joh221105/cubby/internal/store"
 )
 
@@ -182,6 +184,38 @@ func TestGivingUpOnAStartingAppIsNotACrash(t *testing.T) {
 	if exit := waitForExit(t, lib, "dev.john.game"); exit.Reason != store.EndStopped {
 		t.Errorf("last exit = %+v, want a stop", exit)
 	}
+}
+
+// Quitting gives every app its grace period at the same time.
+func TestCloseStopsAppsTogether(t *testing.T) {
+	lib, err := Open(context.Background(), layout.Layout{Root: t.TempDir()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const apps = 4
+	for i := range apps {
+		runner := &slowRunner{fakeRunner: newFakeRunner()}
+		inst := newInstance(func() {})
+		inst.runner = runner
+		close(inst.prepared)
+		lib.running[fmt.Sprintf("app%d", i)] = inst
+	}
+	start := time.Now()
+	if err := lib.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > apps*slowStop/2 {
+		t.Errorf("Close took %s to stop %d apps that take %s each", took, apps, slowStop)
+	}
+}
+
+const slowStop = 500 * time.Millisecond
+
+type slowRunner struct{ *fakeRunner }
+
+func (r *slowRunner) Stop() error {
+	time.Sleep(slowStop)
+	return r.fakeRunner.Stop()
 }
 
 func assertNoOpenSessions(t *testing.T, lib *Library) {
