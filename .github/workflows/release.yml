@@ -1,0 +1,301 @@
+name: Release
+
+# Pushing a v* tag builds everything, runs CI, and leaves a DRAFT release for a
+# person to read and publish. Run by hand (workflow_dispatch) it is a dry run:
+# the same builds and checksums as downloadable artifacts, and no release.
+#
+# Builds are unsigned: there are no Apple or Windows certificates, so nothing
+# here needs a secret.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+# Jobs that need more ask for it themselves.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GO_VERSION: "1.27.x" # keep in step with ci.yml
+  NODE_VERSION: "24"
+
+jobs:
+  # Everything that would stop the release later, checked before any build.
+  # Draft releases are only visible to a token that can write, so this job has
+  # one; it runs nothing from the repository.
+  preflight:
+    name: Preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Check there is no release for this tag
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # Never touch a release that already exists: a person may have
+          # edited or published it.
+          existing="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
+          if printf '%s\n' "$existing" | grep -Fxq -- "$TAG"; then
+            echo "::error::There is already a release for $TAG. Delete it first to rebuild it."
+            exit 1
+          fi
+
+  version:
+    name: Version
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        name: Work out the version
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" = push ]; then
+            version="${REF_NAME#v}"
+          else
+            version="$(sed -n 's/^  version: "\(.*\)"$/\1/p' desktop/build/config.yml)-dryrun.g${GITHUB_SHA::7}"
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::'$version' isn't a version like 1.2.3 or 1.2.3-rc.1"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building **$version**" >> "$GITHUB_STEP_SUMMARY"
+
+  ci:
+    name: CI
+    needs: version
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  macos:
+    name: macOS
+    needs: version
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No caches in release builds: what ships comes only from the tag and the
+      # checksummed dependencies it names.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Install dependencies
+        run: |
+          go install "github.com/wailsapp/wails/v3/cmd/wails3@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)"
+          npm ci --prefix desktop/frontend
+      - name: Stamp the version
+        run: node desktop/build/set-version.mjs "$VERSION"
+      - name: Build the app and disk image
+        working-directory: desktop
+        run: wails3 task darwin:package:universal:dmg
+      - name: Build the CLI
+        run: |
+          ldflags="-s -w -X github.com/Joh221105/cubby/internal/cli.Version=v$VERSION"
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath -ldflags "$ldflags" -o "cubby-$arch" ./cmd/cubby
+          done
+          lipo -create -output cubby cubby-amd64 cubby-arm64
+      - name: Check what was built
+        run: |
+          app=desktop/bin/Cubby.app
+          test "$(lipo -archs "$app/Contents/MacOS/Cubby")" = "x86_64 arm64"
+          test "$(lipo -archs cubby)" = "x86_64 arm64"
+          codesign --verify --deep --strict "$app"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "${VERSION%%-*}"
+          ./cubby --version | grep -F "v$VERSION"
+          # The build may not have changed the sources it was built from.
+          git diff --exit-code -- go.mod go.sum desktop/frontend/package-lock.json desktop/frontend/bindings
+      - name: Collect the files
+        run: |
+          mkdir dist
+          cp desktop/bin/Cubby.dmg "dist/Cubby-$VERSION-macos-universal.dmg"
+          tar -czf "dist/cubby-cli-$VERSION-macos-universal.tar.gz" cubby
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-macos
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    name: Windows
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Install NSIS
+        # Windows Server 2025 runners don't come with it.
+        shell: pwsh
+        run: |
+          choco install nsis --version=3.13.0 --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "${env:ProgramFiles(x86)}\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Install dependencies
+        run: |
+          makensis -VERSION
+          go install "github.com/wailsapp/wails/v3/cmd/wails3@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)"
+          npm ci --prefix desktop/frontend
+      - name: Stamp the version
+        run: node desktop/build/set-version.mjs "$VERSION"
+      - name: Build the app and installer
+        # PowerShell, like CI's build step, so paths in the Taskfile stay
+        # Windows paths.
+        shell: pwsh
+        working-directory: desktop
+        run: wails3 task windows:package ARCH=amd64
+      - name: Build the CLI
+        run: |
+          ldflags="-s -w -X github.com/Joh221105/cubby/internal/cli.Version=v$VERSION"
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$ldflags" -o cubby.exe ./cmd/cubby
+      - name: Check what was built
+        run: |
+          ./cubby.exe --version | grep -F "v$VERSION"
+          test -s desktop/bin/Cubby-amd64-installer.exe
+          git diff --exit-code -- go.mod go.sum desktop/frontend/package-lock.json desktop/frontend/bindings
+      - name: Collect the files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item desktop/bin/Cubby-amd64-installer.exe "dist/Cubby-$env:VERSION-windows-amd64-installer.exe"
+          Compress-Archive -Path cubby.exe -DestinationPath "dist/cubby-cli-$env:VERSION-windows-amd64.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-windows
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  checksums:
+    name: Checksums
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-*
+          path: dist
+          merge-multiple: true
+      - name: Write SHA256SUMS
+        working-directory: dist
+        run: |
+          test "$(find . -type f | wc -l)" -eq 4
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          sha256sum --check --strict SHA256SUMS
+          { echo '```'; cat SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # A signed statement that these files came from this workflow and commit.
+  # GitHub offers it to private repositories only on Enterprise plans, so it's
+  # skipped while the repository is private.
+  attest:
+    name: Attest provenance
+    needs: [ci, checksums]
+    if: github.event_name == 'push' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+  draft:
+    name: Draft release
+    needs: [version, ci, checksums, attest]
+    # Tags only, and only after everything passed. attest is skipped, not
+    # failed, while the repository is private.
+    if: >-
+      !cancelled() && github.event_name == 'push' &&
+      needs.ci.result == 'success' && needs.checksums.result == 'success' &&
+      (needs.attest.result == 'success' || (needs.attest.result == 'skipped' && github.event.repository.private))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+          ATTESTED: ${{ needs.attest.result == 'success' }}
+        run: |
+          # Preflight checked this too, but re-running only this job skips that.
+          existing="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
+          if printf '%s\n' "$existing" | grep -Fxq -- "$TAG"; then
+            echo "::error::There is already a release for $TAG. Delete it first to rebuild it."
+            exit 1
+          fi
+          .github/scripts/release-notes.sh "$VERSION" "$ATTESTED" "$GH_REPO" > notes.md
+          prerelease=()
+          case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$TAG" dist/* --draft --verify-tag "${prerelease[@]}" \
+            --title "Cubby $VERSION" --notes-file notes.md --generate-notes

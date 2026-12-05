@@ -1,0 +1,40 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # Minor and patch updates arrive as one pull request; majors on their own.
+      go:
+        patterns: ["*"]
+        update-types: [minor, patch]
+        exclude-patterns:
+          - "github.com/wailsapp/wails/*"
+    # Wails comes alone: its Go module, its npm runtime, and the committed
+    # bindings have to move together, which needs a person.
+
+  - package-ecosystem: npm
+    directory: /desktop/frontend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      frontend:
+        patterns: ["*"]
+        update-types: [minor, patch]
+        exclude-patterns:
+          - "@wailsio/runtime"
+    ignore:
+      # typescript-eslint doesn't support TypeScript 6.1 and up yet (D-013).
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
