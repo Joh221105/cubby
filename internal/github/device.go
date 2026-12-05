@@ -12,10 +12,10 @@ import (
 	"time"
 )
 
-// ClientID is the Cubby GitHub App's client ID, which is public. Builds set
-// it with -ldflags "-X github.com/Joh221105/cubby/internal/github.ClientID=...";
-// CUBBY_GITHUB_CLIENT_ID overrides it.
-var ClientID = ""
+// ClientID is the Cubby GitHub App's client ID ("Cubby Launcher" on GitHub).
+// It is public, so every build carries it; CUBBY_GITHUB_CLIENT_ID overrides it,
+// e.g. to sign in with your own App.
+var ClientID = "Iv23liO7POI65qZcA8hE"
 
 // ConfiguredClientID returns the client ID to sign in with, or "" if this
 // build has none.

@@ -8,9 +8,6 @@ vars:
   # Target OS for build/package/run. Defaults to the host OS; override with
   # `wails3 build GOOS=...` to cross-compile.
   GOOS: '{{.GOOS | default OS}}'
-  # The Cubby GitHub App's client ID (public), for GitHub sign-in. Set it in
-  # the environment for release builds; without it, only public installs work.
-  GITHUB_CLIENT_ID: '{{.CUBBY_GITHUB_CLIENT_ID | default ""}}'
 
 includes:
   common: ./build/Taskfile.yml

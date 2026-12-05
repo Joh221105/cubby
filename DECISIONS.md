@@ -474,6 +474,7 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 - **John's reasons:** Went with the recommendation to proceed with M5 on a GitHub App.
 - **Drafted by Claude, confirm:** It's the least access that works: read-only, per-repository, and short-lived, where an OAuth `repo` token is read-write on everything. The "not found" errors are mapped to what to do: sign in, or ask the owner for an invite and the App.
 - **Revisit if:** Owners find installing the App on each repository too much friction for sharing; then reconsider an OAuth App with a narrower scope, if GitHub adds one.
+- **Update 2026-12-04:** The App is registered as "Cubby Launcher" ("Cubby" is reserved on GitHub), installable on any account. Its client ID is now a constant in `internal/github` rather than an `-ldflags` value, so dev builds and the CLI can sign in too; `CUBBY_GITHUB_CLIENT_ID` still overrides it at run time.
 
 ## D-041: GitHub apps are downloaded and validated into staging, and install only after a review
 

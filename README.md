@@ -116,7 +116,7 @@ npm test && npm run lint && npm run typecheck
 
 `CUBBY_HOME` points Cubby at a different data folder, which is handy for testing without touching your real library.
 
-GitHub sign-in needs the Cubby GitHub App's client ID: set `CUBBY_GITHUB_CLIENT_ID` when building (the Taskfiles bake it in) or when running. To register your own App: Contents and Metadata read-only, no webhook, and "Enable Device Flow" on. `CUBBY_GITHUB_TOKEN` uses a token directly instead of signing in.
+GitHub sign-in uses the Cubby GitHub App ("Cubby Launcher"), whose public client ID is built into `internal/github`. To sign in with your own App instead, set `CUBBY_GITHUB_CLIENT_ID` when running; register it with Contents and Metadata read-only, no webhook, and "Enable Device Flow" on. `CUBBY_GITHUB_TOKEN` uses a token directly instead of signing in.
 
 To click through the real app, with its Go side, in a browser (useful for automated UI checks), build it in Wails server mode: `go build -tags server,production -o /tmp/cubby-server ./desktop` after `npm run build`, then open http://localhost:8080. Native dialogs, like Add app's folder picker, need the desktop build.
 
