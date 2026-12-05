@@ -476,9 +476,9 @@ The biggest technical risk is Windows process handling; the biggest product risk
 
 **Open questions**
 
-- [ ] GitHub access: an OAuth app with the broad repo scope (simple, but it also grants write access), or a GitHub App with read-only contents (narrow, but the sharer may need to install it on their repo)?
+- [x] GitHub access: an OAuth app with the broad repo scope (simple, but it also grants write access), or a GitHub App with read-only contents (narrow, but the sharer may need to install it on their repo)? A GitHub App, "Cubby Launcher" (D-040).
 - [ ] Should one app be able to declare several launch targets, such as a server and a CLI?
-- [ ] Should Cubby draft a manifest by inspecting a folder or repo (`package.json`, `requirements.txt`, an `.exe`) so repos without a `cubby.toml` can still be imported?
+- [x] Should Cubby draft a manifest by inspecting a folder or repo (`package.json`, `requirements.txt`, an `.exe`) so repos without a `cubby.toml` can still be imported? Yes: `cubby init` drafts one for the author to check (D-020).
 - [ ] Is a linked "dev mode" (run from the source folder, no copy) worth adding later for apps under active development?
 - [ ] What sandboxing is realistic per platform before a public catalog: macOS sandbox profiles, containers, or only signed publishers?
 - [x] Final product name, and whether "Cubby" collides with anything. Kept "Cubby" (D-050).
