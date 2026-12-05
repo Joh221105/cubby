@@ -1,5 +1,6 @@
 import { ignoreHeldKeys } from "../dialog";
 import type { LibraryApp } from "../library/types";
+import { PlayIcon, StopIcon } from "./icons";
 
 /** The main action for an app, which depends on its status. */
 export function PlayButton({
@@ -23,6 +24,8 @@ export function PlayButton({
         onPlay(app);
       }}
     >
+      {kind === "play" && <PlayIcon />}
+      {kind === "stop" && <StopIcon />}
       {label}
     </button>
   );

@@ -59,6 +59,7 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 | D-049 | App windows show the app's own icon in the Dock and taskbar | Accepted | 2026-11-07 |
 | D-050 | Keep the name "Cubby" for the public release | Accepted | 2026-12-04 |
 | D-051 | Cubby updates itself from signed GitHub Releases; Windows installs per user | Proposed | 2026-12-04 |
+| D-052 | Restyle the library after John's redesign mockup: hero, tabs, and a quieter sidebar | Accepted | 2026-12-04 |
 
 ## Template
 
@@ -587,3 +588,14 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 - **John's reasons:** Asked to go ahead with releases and self-update as the next step toward public use.
 - **Drafted by Claude, confirm:** A checksum from the same release only catches corruption. Someone who can change the release can change both files. A pinned key means a compromised release page can't push code to every installed Cubby. The private key also lives in John's macOS Keychain ("Cubby update signing key"); losing it means installed copies can't update, only reinstall. Per-user installs need no UAC prompt, the way VS Code's user installer works.
 - **Revisit if:** Cubby gets Apple and Windows signing certificates (then also verify the platform signature), or the key may have leaked (ship a release with a new key, which only reinstalls pick up).
+
+## D-052: Restyle the library after John's redesign mockup: hero, tabs, and a quieter sidebar
+
+- **Status:** Accepted · 2026-12-04
+- **Context:** John made a redesign mockup (a static HTML page) and asked for something like it in the app. It keeps D-011's sidebar-plus-content layout but changes the look and the app page, and brings collections back to the sidebar, which D-035 had taken out.
+- **Options considered:** Copy the mockup's markup and Tailwind; rebuild its look in Cubby's own components and CSS.
+- **Decision:** Rebuilt in Cubby's components and CSS: the mockup's palette (charcoal surfaces, emerald accent, rose Stop), rounder cards, and thin scrollbars. The sidebar has the brand, "Find an app… ⌘K" (which opens the D-033 palette), Library Home with a count, apps with favorite stars, collections as filter chips, and Add app and the GitHub account at the bottom. The app page has one hero (icon tile, name, version, summary, pills), an action bar (Play or Stop, last played and a status dot, Favorite, Share, and a "•••" menu for updates, logs, and Uninstall), and Overview and Developer & Setup tabs. Status notices sit above the tabs. The footer shows the app count, with the library path on hover. The Home grid stays.
+- **John's reasons:** He wants the app to look like his mockup.
+- **Drafted by Claude, confirm:** The mockup loads Tailwind and Google Fonts from CDNs, which an offline app with a content security policy can't do, so its look is rebuilt in CSS and fonts fall back to the system font (Inter if installed). Its "Highlights" cards need content apps don't provide, so the README stays the app's About. The Developer & Setup tab holds versions, source, and the app's `cubby` commands, so the Overview stays about using the app.
+- **Revisit if:** Users miss the version list on the first view of an app page, or collections are used enough to deserve their own sidebar groups again.
+

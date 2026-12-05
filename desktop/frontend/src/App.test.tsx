@@ -36,7 +36,19 @@ const dialogs = () =>
 
 const names = () => [...document.querySelectorAll(".sidebar [aria-expanded] + .group__apps .row__name")].map((el) => el.textContent);
 const notice = () => document.querySelector(".notice")?.textContent ?? "";
-const stat = (label: string) => [...document.querySelectorAll(".stat")].find((s) => s.textContent?.startsWith(label))?.textContent;
+const status = () => document.querySelector(".status-pill")?.textContent ?? "";
+/** Chooses from the app page's "•••" menu. */
+const choose = async (item: string) => {
+  await click(button("More actions"));
+  await click(button(item));
+};
+/** The app page's Versions panel, on its Developer & Setup tab. */
+const versions = async () => {
+  if (!document.getElementById("panel-developer")) {
+    await click(button("Developer & Setup"));
+  }
+  return find("section", "Versions");
+};
 
 describe("the library", () => {
   it("marks apps being updated, and updates that failed", async () => {
@@ -67,7 +79,7 @@ describe("the library", () => {
     const row = document.querySelector(".sidebar .row.is-selected");
     expect(row?.querySelector(".row__state")?.textContent).toBe("Running");
     expect(row?.querySelector("[role=img]")?.getAttribute("aria-label")).toBe("Update failed");
-    await click(button("Home"));
+    await click(button("Library Home"));
     expect(describedBy(find(".grid .capsule__open", "Open Dashboard"))).toBe("Running Update failed");
   });
 });
@@ -78,35 +90,35 @@ describe("incoming versions", () => {
     await click(button("Retry setup"));
     expect(text()).toContain("Setting up version 1.3.0…");
     await click(button("Play"));
-    expect(stat("Status")).toBe("StatusRunning");
+    expect(status()).toContain("Running");
     await click(button("Stop"));
 
     await wait(SETUP_TIME);
     expect(text()).not.toContain("version 1.3.0…");
-    expect(find("section", "Versions").textContent).toMatch(/^Versions1\.3\.0.*Current1\.2\.0/);
+    expect((await versions()).textContent).toMatch(/^Versions1\.3\.0.*Current1\.2\.0/);
   });
 
   it("dismisses a failed one, which can still be used later", async () => {
     await open("Dashboard");
     await click(button("Dismiss"));
     expect(findAll("section", "Update failed")).toEqual([]);
-    expect(find("section", "Versions").textContent).toContain("Setup failed");
+    expect((await versions()).textContent).toContain("Setup failed");
 
     await click(button("Set up and use version 1.3.0"));
     expect(text()).toContain("Dashboard stays on version 1.2.0 until it's ready.");
     expect(notice()).toBe("");
     await wait(SETUP_TIME);
-    expect(find("section", "Versions").textContent).toMatch(/^Versions1\.3\.0.*Current1\.2\.0/);
+    expect((await versions()).textContent).toMatch(/^Versions1\.3\.0.*Current1\.2\.0/);
   });
 
   it("shows an update from a folder by its own version", async () => {
     await open("Notes");
-    await click(button("Update from folder"));
+    await choose("Update from folder");
     expect(text()).toContain("Setting up version 2.1.0…");
-    await click(button("Update from folder"));
+    await choose("Update from folder");
     expect(notice()).toContain("Notes 2.1.0 is already being set up.");
     await wait(SETUP_TIME);
-    await click(button("Update from folder"));
+    await choose("Update from folder");
     expect(notice()).toContain("Notes already matches its folder.");
   });
 });
@@ -114,7 +126,7 @@ describe("incoming versions", () => {
 describe("uninstalling", () => {
   it("leaves the app's page and says where its data is", async () => {
     await open("Notes");
-    await click(button("Uninstall…"));
+    await choose("Uninstall…");
     await click(button("Uninstall, keep data"));
     await wait(1000);
     expect(names()).not.toContain("Notes");
@@ -125,7 +137,7 @@ describe("uninstalling", () => {
 
   it("scrolls back to the top, as when leaving a page any other way", async () => {
     await open("Notes");
-    await click(button("Uninstall…"));
+    await choose("Uninstall…");
     const scrollTo = vi.spyOn(Element.prototype, "scrollTo");
     await click(button("Uninstall, keep data"));
     await wait(1000);
@@ -135,7 +147,7 @@ describe("uninstalling", () => {
 
   it("stays on another app's page that's been opened meanwhile", async () => {
     await open("Notes");
-    await click(button("Uninstall…"));
+    await choose("Uninstall…");
     await click(button("Uninstall, keep data"));
     await select("Pixel Paint");
     await wait(1000);
@@ -145,7 +157,7 @@ describe("uninstalling", () => {
 
   it("warns about files that stayed", async () => {
     await open("Pixel Paint");
-    await click(button("Uninstall…"));
+    await choose("Uninstall…");
     await click(find("input", "Delete its data too"));
     await click(button("Uninstall and delete data"));
     await wait(1000);
@@ -156,7 +168,7 @@ describe("uninstalling", () => {
 
   it("says the data was kept, and where, even if files stayed", async () => {
     await open("Pixel Paint");
-    await click(button("Uninstall…"));
+    await choose("Uninstall…");
     await click(button("Uninstall, keep data"));
     await wait(1000);
     expect(document.querySelector(".notice[role=alert]")?.textContent).toContain(
@@ -166,20 +178,22 @@ describe("uninstalling", () => {
 
   it("keeps an app it can't uninstall", async () => {
     await open("Desktop Pet");
-    await click(button("Uninstall…"));
+    await choose("Uninstall…");
     await click(button("Uninstall, keep data"));
     await wait(1000);
     expect(document.querySelector("[role=dialog] [role=alert]")?.textContent).toContain("connect it.");
     await press("Escape");
     expect(names()).toContain("Desktop Pet");
-    expect(document.activeElement).toBe(button("Uninstall…"));
+    expect(document.activeElement).toBe(button("More actions"));
   });
 
   it("isn't offered while the app runs or is being set up", async () => {
     await open("Serve");
+    await click(button("More actions"));
     expect(button("Uninstall…").disabled).toBe(true);
     await open("Notes");
     await click(button("Play"));
+    await click(button("More actions"));
     expect(describedBy(button("Uninstall…"))).toBe("Stop Notes first to uninstall it.");
   });
 });
@@ -204,7 +218,7 @@ describe("freeing up space", () => {
 describe("a link opened while something else is open", () => {
   it("waits for a dialog to close, and is then shown", async () => {
     await open("Notes");
-    await click(button("Uninstall…"));
+    await choose("Uninstall…");
     await openLink("john/one");
     await openLink("john/two");
     await wait(1000);
@@ -228,7 +242,7 @@ describe("a link opened while something else is open", () => {
 
   it("is shown once what was being done is done", async () => {
     await open("Notes");
-    await click(button("Uninstall…"));
+    await choose("Uninstall…");
     await click(button("Uninstall, keep data"));
     await openLink("john/one");
     expect(dialogs()).toEqual(["Uninstall Notes?"]);
@@ -240,7 +254,7 @@ describe("a link opened while something else is open", () => {
   it("isn't accepted or dropped by keys and clicks meant for the dialog before it", async () => {
     await open("Notes");
     const before = names();
-    await click(button("Uninstall…"));
+    await choose("Uninstall…");
     await openLink("john/one");
     act(() => button("Cancel").focus());
     await pressEnter();
@@ -327,7 +341,7 @@ it("leaves the rest of the window out of reach while a dialog is open", async ()
   await open("Notes");
   const app = document.querySelector(".app");
   expect(app?.hasAttribute("inert")).toBe(false);
-  await click(button("Uninstall…"));
+  await choose("Uninstall…");
   expect(app?.hasAttribute("inert")).toBe(true);
   expect(app?.querySelector("[aria-modal]")).toBeNull();
   await press("Escape");

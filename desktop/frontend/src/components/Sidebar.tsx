@@ -3,13 +3,23 @@ import { useKeyLayer } from "../dialog";
 import type { GitHubAccount, LibraryApp } from "../library/types";
 import { incomingBadges, type SidebarGroup } from "../library/view";
 import { AppArt } from "./AppArt";
+import { HomeIcon, PlusIcon, SearchIcon } from "./icons";
 
-/** The left column: Home, then favorites and every app, then adding apps and the GitHub account. */
+/**
+ * The left column: the brand, finding an app (⌘K), Library Home, favorites
+ * and every app, collections to narrow the list, then adding apps and the
+ * GitHub account.
+ */
 export function Sidebar({
   groups,
+  appCount,
+  collections,
+  filter,
+  onFilter,
   selectedId,
   onSelect,
   onHome,
+  onFind,
   onAddFolder,
   onAddFromGitHub,
   onOpenAppFile,
@@ -18,9 +28,17 @@ export function Sidebar({
   onSignOut,
 }: {
   groups: SidebarGroup[];
+  appCount: number;
+  /** Collections with apps in them, and how many. */
+  collections: { name: string; count: number }[];
+  /** The collection the list is narrowed to, if any. */
+  filter: string | null;
+  onFilter: (collection: string | null) => void;
   selectedId: string | null;
   onSelect: (id: string) => void;
   onHome: () => void;
+  /** Opens the ⌘K palette. */
+  onFind: () => void;
   onAddFolder: () => void;
   onAddFromGitHub: () => void;
   onOpenAppFile: () => void;
@@ -46,12 +64,20 @@ export function Sidebar({
           <img src="/cubby.svg" alt="" draggable={false} />
           Cubby
         </div>
+        <button type="button" className="sidebar__find" onClick={onFind}>
+          <SearchIcon />
+          <span>Find an app…</span>
+          <kbd aria-hidden="true">{shortcut}</kbd>
+        </button>
         <button
           type="button"
           className={`sidebar__home ${selectedId === null ? "is-active" : ""}`}
+          aria-label="Library Home"
           onClick={onHome}
         >
-          Home
+          <HomeIcon />
+          <span>Library Home</span>
+          <span className="sidebar__count">{appCount}</span>
         </button>
       </div>
 
@@ -79,6 +105,11 @@ export function Sidebar({
                         <AppArt app={app} variant="icon" />
                         <span className="row__name">{app.name}</span>
                         <RowState app={app} />
+                        {app.favorite && group.id !== "favorites" && (
+                          <span className="row__star" role="img" aria-label="Favorite">
+                            ★
+                          </span>
+                        )}
                       </button>
                     </li>
                   ))}
@@ -87,6 +118,33 @@ export function Sidebar({
             </section>
           );
         })}
+        {groups.length === 0 && filter && <p className="sidebar__none">No apps in {filter}</p>}
+
+        {collections.length > 0 && (
+          <section className="sidebar__collections" aria-labelledby="collections-title">
+            <div className="sidebar__collections-head">
+              <h2 id="collections-title">Collections</h2>
+              {filter && (
+                <button type="button" className="sidebar__reset" onClick={() => onFilter(null)}>
+                  Show all
+                </button>
+              )}
+            </div>
+            <div className="tags">
+              {collections.map((c) => (
+                <button
+                  key={c.name}
+                  type="button"
+                  className={`tag ${filter === c.name ? "is-on" : ""}`}
+                  aria-pressed={filter === c.name}
+                  onClick={() => onFilter(filter === c.name ? null : c.name)}
+                >
+                  # {c.name}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
       </div>
 
       <div className="sidebar__footer">
@@ -97,6 +155,7 @@ export function Sidebar({
               <>
                 <span className="account__name" title="Signed in to GitHub">
                   <GitHubMark /> {account.login || "Signed in"}
+                  <span className="account__dot is-on" aria-hidden="true" />
                 </span>
                 <button type="button" className="link-button" onClick={onSignOut}>
                   Sign out
@@ -113,6 +172,9 @@ export function Sidebar({
     </nav>
   );
 }
+
+/** How the palette's shortcut is written on this platform. */
+const shortcut = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "⌘K" : "Ctrl K";
 
 /** What's going on with an app, if anything. An update that failed shows even while the app runs. */
 function RowState({ app }: { app: LibraryApp }) {
@@ -184,7 +246,7 @@ function AddMenu({
         </div>
       )}
       <button type="button" className="sidebar__add" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span aria-hidden="true">+</span> Add app
+        <PlusIcon /> Add app
       </button>
     </div>
   );

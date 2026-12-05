@@ -58,10 +58,10 @@ describe("an app with an incoming version", () => {
 
     await click(button("Play"));
     expect(actions.onPlay).toHaveBeenCalled();
-    for (const open of findAll("button", "Open setup log")) {
-      await click(open);
-    }
-    expect(actions.onOpenSetupLog).toHaveBeenCalledTimes(2); // here, and in the details
+    await click(button("Open setup log"));
+    expect(actions.onOpenSetupLog).toHaveBeenCalledTimes(1);
+    await click(button("More actions"));
+    expect(findAll("button", "Open setup log")).toHaveLength(2); // here, and in the menu
     expect(findAll("button", "Retry setup")).toEqual([]);
     expect(findAll("button", "Dismiss")).toEqual([]);
   });
@@ -75,6 +75,7 @@ describe("an app with an incoming version", () => {
         previous: { id: 3, version: "0.9.0" },
       }),
     );
+    await click(button("More actions"));
     expect(button("Uninstall…").disabled).toBe(true);
     expect(describedBy(button("Uninstall…"))).toBe("Wait for Serve's setup to finish to uninstall it.");
     expect(text()).toContain("Last launch crashed");
@@ -120,6 +121,7 @@ describe("an app with an incoming version", () => {
     // Such as Enter in the palette, which gives focus back as it closes.
     const failed = version(2, { version: "1.1.0", setupStatus: "failed" });
     const actions = await show(sampleApp({ incoming: setupFailed }), [failed, version(1, { current: true })]);
+    await click(button("Developer & Setup")); // the versions are there; the notice and Play are on every tab
     for (const [name, action] of [
       ["Retry setup", actions.onRetrySetup],
       ["Set up and use version 1.1.0", actions.onUseVersion],
@@ -151,6 +153,7 @@ describe("an app with an incoming version", () => {
     await show(sampleApp({ update }));
     expect(announced()).toBe("");
     expect(findAll("section", "Update available")).toHaveLength(1);
+    await click(button("More actions"));
     expect(button("Uninstall…").disabled).toBe(false);
   });
 });
@@ -163,6 +166,7 @@ describe("the versions panel", () => {
     const app = sampleApp({ incoming: setupFailed });
     const failed = version(2, { version: "1.1.0", setupStatus: "failed" });
     const actions = await show(app, [failed, current, older]);
+    await click(button("Developer & Setup"));
     expect(text()).toContain("Setup failed");
     expect(text()).toContain("Current");
     await click(button("Set up and use version 1.1.0"));
@@ -174,6 +178,7 @@ describe("the versions panel", () => {
   it("doesn't switch versions while one is being set up", async () => {
     const pending = version(2, { version: "1.1.0", setupStatus: "installing" });
     await show(sampleApp({ incoming: installing }), [pending, current, older]);
+    await click(button("Developer & Setup"));
     expect(text()).toContain("Setting up…");
     expect(findAll("button", "Use version 1.1.0")).toEqual([]);
     expect(button("Use version 0.9.0").disabled).toBe(true);
@@ -182,6 +187,7 @@ describe("the versions panel", () => {
 
   it("doesn't switch versions while the app runs", async () => {
     await show(sampleApp({ status: "running" }), [current, older]);
+    await click(button("Developer & Setup"));
     expect(button("Use version 0.9.0").disabled).toBe(true);
     expect(find("section", "Versions").textContent).toContain("Stop Serve first to switch versions.");
   });

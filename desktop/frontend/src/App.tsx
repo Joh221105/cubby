@@ -33,6 +33,8 @@ export default function App() {
   const [uninstalling, setUninstalling] = useState<LibraryApp | null>(null);
   const [freeingSpace, setFreeingSpace] = useState(false);
   const [selfUpdate, setSelfUpdate] = useState<SelfUpdateStatus | null>(null);
+  // The collection the sidebar's list is narrowed to.
+  const [collectionFilter, setCollectionFilter] = useState<string | null>(null);
   const [updatingSelf, setUpdatingSelf] = useState(false);
   const [viewing, setViewing] = useState<{ urls: string[]; index: number } | null>(null);
   const otherDialog = Boolean(uninstalling ?? viewing) || signingIn || freeingSpace || updatingSelf || paletteOpen;
@@ -61,7 +63,21 @@ export default function App() {
   const library = state.kind === "ready" ? state.library : undefined;
   const apps = useMemo(() => library?.apps ?? [], [library]);
   const collections = useMemo(() => library?.collections ?? [], [library]);
-  const groups = useMemo(() => sidebarGroups(apps), [apps]);
+  const sidebarCollections = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const app of apps) {
+      for (const name of app.collections) {
+        counts.set(name, (counts.get(name) ?? 0) + 1);
+      }
+    }
+    return collections.filter((c) => counts.has(c.name)).map((c) => ({ name: c.name, count: counts.get(c.name) ?? 0 }));
+  }, [apps, collections]);
+  // A collection that empties stops narrowing the list.
+  const filter = collectionFilter && sidebarCollections.some((c) => c.name === collectionFilter) ? collectionFilter : null;
+  const groups = useMemo(
+    () => sidebarGroups(filter ? apps.filter((app) => app.collections.includes(filter)) : apps),
+    [apps, filter],
+  );
   const selected = apps.find((app) => app.id === selectedId);
 
   /** Runs a library action, showing a notice if it fails. */
@@ -218,6 +234,11 @@ export default function App() {
       <div className="app" inert={dialogOpen}>
         <Sidebar
           groups={groups}
+          appCount={apps.length}
+          collections={sidebarCollections}
+          filter={filter}
+          onFilter={setCollectionFilter}
+          onFind={() => setPaletteOpen(true)}
           selectedId={selected ? selected.id : null}
           onSelect={setSelectedId}
           onHome={() => setSelectedId(null)}
@@ -257,9 +278,6 @@ export default function App() {
               Update to Cubby {selfUpdate.available.version}…
             </button>
           )}
-          <span className="statusbar__hint">
-            <kbd>⌘K</kbd> find an app
-          </span>
         </footer>
       </div>
 
@@ -338,10 +356,12 @@ function StatusLine({ state }: { state: LoadState }) {
     case "ready": {
       const { library } = state;
       const running = library.apps.filter((app) => app.status === "running").length;
+      // The full path only on hover: it's long, and rarely what you're after.
       return (
-        <span title={library.location}>
-          {library.sample ? "Sample library (browser preview)" : `Library at ${library.location}`} ·{" "}
-          {running > 0 ? `${running} running` : plural(library.apps.length, "app")}
+        <span className="statusbar__library" title={library.location}>
+          {library.sample ? "Sample library (browser preview) · " : ""}
+          {plural(library.apps.length, "app")} installed
+          {running > 0 && ` · ${running} running`}
         </span>
       );
     }

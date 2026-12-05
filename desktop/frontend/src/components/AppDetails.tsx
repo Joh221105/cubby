@@ -1,104 +1,152 @@
-import type { LibraryApp } from "../library/types";
-import { networkLabels, runtimeLabels, versionsLocked } from "../library/view";
+import { useState } from "react";
+import type { LibraryApp, Network } from "../library/types";
+import { networkLabels, runtimeLabels } from "../library/view";
 import type { AppPageActions } from "./AppPage";
 import { LockIcon } from "./badges";
+import { CheckIcon, CopyIcon, ExternalIcon } from "./icons";
 
-const sourceLabels = { folder: "Local folder", github: "GitHub", file: ".cubby file" } as const;
+export const sourceLabels = { folder: "Local folder", github: "GitHub", file: ".cubby file" } as const;
 
-/** What the app is and where it came from, and what can be done with it. */
-export function AppDetails({ app, actions }: { app: LibraryApp; actions: AppPageActions }) {
+/** How the app uses the network, in a word or two next to its runtime. */
+const networkShort: Record<Network, string> = {
+  "": "",
+  none: "Offline",
+  optional: "Works offline",
+  required: "Needs internet",
+};
+
+/** The few facts most people want: version, where it's from, what it runs on, and when it was added. */
+export function AtAGlance({ app, actions }: { app: LibraryApp; actions: AppPageActions }) {
   const github = app.source.github;
-  const locked = versionsLocked(app);
+  const network = networkShort[app.network];
   return (
-    <section className="panel">
-      <h2>Details</h2>
-      <dl className="details">
-        <dt>Version</dt>
-        <dd>{app.version}</dd>
-        <dt>Runtime</dt>
-        <dd>{runtimeLabels[app.runtime]}</dd>
-        <dt>Network</dt>
-        <dd>{networkLabels[app.network]}</dd>
-        <dt>Source</dt>
-        <dd>
-          {github ? (
-            <>
-              <span className="source-badge">
-                From GitHub {github.private && <LockIcon />}
-              </span>
-              <button
-                type="button"
-                className="link-button link-button--inline details__sub"
-                onClick={() => actions.onOpenExternal(github.url)}
-              >
-                {github.repo}
+    <section className="card" aria-labelledby="glance-title">
+      <h2 id="glance-title">At a glance</h2>
+      <dl className="glance">
+        <div>
+          <dt>Version</dt>
+          <dd className="mono">
+            {app.version}
+            {github && <span className="mono-badge">{github.commit.slice(0, 7)}</span>}
+          </dd>
+        </div>
+        <div>
+          <dt>Source</dt>
+          <dd>
+            {github ? (
+              <button type="button" className="link-button link-button--inline" onClick={() => actions.onOpenExternal(github.url)}>
+                GitHub {github.private && <LockIcon />} <ExternalIcon />
               </button>
-              <span className="details__sub">
-                {github.ref || "latest release"} · {github.commit.slice(0, 7)}
-              </span>
-            </>
-          ) : (
-            <>
-              {sourceLabels[app.source.kind]}
-              <span className="details__sub">{app.source.label}</span>
-            </>
-          )}
-        </dd>
-        {app.repo && (
-          <>
-            <dt>Repository</dt>
-            <dd>
-              <RepoLink url={app.repo} onOpen={actions.onOpenExternal} />
-            </dd>
-          </>
-        )}
-        <dt>Added</dt>
-        <dd>{new Date(app.addedAt).toLocaleDateString()}</dd>
+            ) : (
+              sourceLabels[app.source.kind]
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>Runtime</dt>
+          <dd>
+            {runtimeLabels[app.runtime]}
+            {network && ` · ${network}`}
+          </dd>
+        </div>
+        <div>
+          <dt>Added</dt>
+          <dd>{new Date(app.addedAt).toLocaleDateString(undefined, { dateStyle: "medium" })}</dd>
+        </div>
       </dl>
-      <div className="links">
-        {github && (
-          <button type="button" className="link-button" onClick={actions.onCheckForUpdates}>
-            Check for updates
-          </button>
-        )}
-        {app.source.kind === "folder" && (
-          <button type="button" className="link-button" onClick={() => actions.onUpdateFromSource(app)}>
-            Update from folder
-          </button>
-        )}
-        {app.logPath && (
-          <button type="button" className="link-button" onClick={() => actions.onOpenLog(app)}>
-            Open latest log
-          </button>
-        )}
-        {app.setupLogPath && (
-          <button type="button" className="link-button" onClick={() => actions.onOpenSetupLog(app)}>
-            Open setup log
-          </button>
-        )}
-        <button
-          type="button"
-          className="link-button link-button--danger"
-          disabled={Boolean(locked)}
-          aria-describedby={locked ? "uninstall-hint" : undefined}
-          onClick={() => actions.onUninstall(app)}
-        >
-          Uninstall…
-        </button>
-        {locked && (
-          <span id="uninstall-hint" className="details__sub">
-            {locked} to uninstall it.
-          </span>
-        )}
-      </div>
     </section>
   );
 }
 
-function RepoLink({ url, onOpen }: { url: string; onOpen: (url: string) => void }) {
+/** Where the app came from, in full, for the Developer & Setup tab. */
+export function SourcePanel({ app, actions }: { app: LibraryApp; actions: AppPageActions }) {
+  const github = app.source.github;
   return (
-    <button type="button" className="link-button link-button--inline" onClick={() => onOpen(url)}>
-      {url.replace(/^https:\/\//, "")}
-    </button>
+    <section className="card" aria-labelledby="source-title">
+      <h2 id="source-title">Source</h2>
+      <dl className="details">
+        <dt>App ID</dt>
+        <dd className="mono">{app.id}</dd>
+        <dt>From</dt>
+        <dd>
+          {sourceLabels[app.source.kind]}
+          {github?.private && " (private)"}
+        </dd>
+        {github ? (
+          <>
+            <dt>Repository</dt>
+            <dd>
+              <button type="button" className="link-button link-button--inline" onClick={() => actions.onOpenExternal(github.url)}>
+                {github.repo}
+              </button>
+            </dd>
+            <dt>Follows</dt>
+            <dd>{github.ref || "The latest release"}</dd>
+            <dt>Commit</dt>
+            <dd className="mono">{github.commit.slice(0, 12)}</dd>
+          </>
+        ) : (
+          <>
+            <dt>{app.source.kind === "folder" ? "Folder" : "File"}</dt>
+            <dd className="mono">{app.source.label}</dd>
+          </>
+        )}
+        {app.repo && !github && (
+          <>
+            <dt>Project page</dt>
+            <dd>
+              <button type="button" className="link-button link-button--inline" onClick={() => actions.onOpenExternal(app.repo ?? "")}>
+                {app.repo.replace(/^https:\/\//, "")}
+              </button>
+            </dd>
+          </>
+        )}
+        <dt>Network</dt>
+        <dd>{networkLabels[app.network]}</dd>
+      </dl>
+    </section>
+  );
+}
+
+/** The cubby commands for this app, ready to copy into a terminal. */
+export function TerminalPanel({ app, actions }: { app: LibraryApp; actions: AppPageActions }) {
+  const [copied, setCopied] = useState(false);
+  const lines: [string, string][] = [
+    [`cubby versions ${app.id}`, "list installed versions"],
+    [`cubby update ${app.id}`, app.source.kind === "folder" ? "update from its folder" : "update, after a review"],
+    [`cubby rollback ${app.id}`, "go back a version"],
+    [`cubby export ${app.id}`, "write a .cubby file to share"],
+    [`cubby uninstall ${app.id}`, "keeps its data"],
+  ];
+  const width = Math.max(...lines.map(([command]) => command.length)) + 2;
+  const copy = () =>
+    void actions
+      .onCopy(lines.map(([command]) => command).join("\n"))
+      .then(() => setCopied(true))
+      .catch(() => setCopied(false));
+  return (
+    <section className="card" aria-labelledby="terminal-title">
+      <div className="card__head">
+        <div>
+          <h2 id="terminal-title">From a terminal</h2>
+          <p className="card__note">Everything here can also be done with the cubby command.</p>
+        </div>
+        <button type="button" className="chip-button" onClick={copy}>
+          {copied ? <CheckIcon /> : <CopyIcon />}
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <pre className="terminal">
+        <code>
+          {lines.map(([command, note]) => (
+            <span key={command}>
+              {command.padEnd(width)}
+              <span className="terminal__note"># {note}</span>
+              {"\n"}
+            </span>
+          ))}
+        </code>
+      </pre>
+    </section>
   );
 }
