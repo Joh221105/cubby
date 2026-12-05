@@ -7,18 +7,19 @@ import { SelfUpdateDialog } from "./SelfUpdateDialog";
 async function show(running: number, install: () => Promise<void>, blocked = "") {
   const onClose = vi.fn();
   const onWhatsNew = vi.fn();
+  const cancel = vi.fn();
   await render(
     <SelfUpdateDialog
       update={{ version: "0.2.0", notes: "" }}
       current="0.1.0"
       blocked={blocked}
       running={running}
-      install={install}
+      install={() => ({ done: install(), cancel })}
       onWhatsNew={onWhatsNew}
       onClose={onClose}
     />,
   );
-  return { onClose, onWhatsNew };
+  return { onClose, onWhatsNew, cancel };
 }
 
 describe("updating Cubby", () => {
@@ -45,7 +46,6 @@ describe("updating Cubby", () => {
     const { onClose } = await show(0, install);
     await click(button("Restart and update"));
     expect(button("Updating…").disabled).toBe(true);
-    expect(button("Later").disabled).toBe(true);
     await press("Escape");
     expect(onClose).not.toHaveBeenCalled();
     await click(button("Updating…"));
@@ -61,6 +61,19 @@ describe("updating Cubby", () => {
     expect(text()).toContain("The signature doesn't match");
     await click(button("Restart and update"));
     expect(install).toHaveBeenCalledTimes(2);
+  });
+
+  it("can cancel the download, and start again", async () => {
+    let stop: (err: Error) => void = () => {};
+    const install = vi.fn(() => new Promise<void>((_, reject) => (stop = reject)));
+    const { cancel, onClose } = await show(0, install);
+    await click(button("Restart and update"));
+    await click(button("Cancel"));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await act(async () => stop(new Error("canceled")));
+    expect(text()).not.toContain("Canceled"); // a cancel isn't a failure
+    expect(button("Restart and update").disabled).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("says why it can't update this copy, and doesn't try", async () => {

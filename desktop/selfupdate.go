@@ -88,6 +88,9 @@ func (s *SelfUpdateService) ServiceStartup(context.Context, application.ServiceO
 	if version == "" {
 		return nil
 	}
+	if err := recordInstalledVersion(version); err != nil {
+		log.Printf("recording Cubby's version for Settings: %v", err)
+	}
 	app := application.Get()
 	provider, err := newSignedReleases(releasesRepo, "", "https://github.com", httpclient.New(), updatesig.PublicKeyBytes())
 	if err != nil {
@@ -196,7 +199,13 @@ func (s *SelfUpdateService) Install(ctx context.Context) error {
 		return fmt.Errorf("wait for %s to finish setting up, then update", strings.Join(names, " and "))
 	}
 	if err := installer.DownloadAndInstall(ctx); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err() // the user canceled the download
+		}
 		return fmt.Errorf("couldn't install Cubby %s: %w", available.Version, err)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err() // canceled just as the download finished: don't restart
 	}
 	if s.library != nil {
 		s.library.quitting.Store(true)

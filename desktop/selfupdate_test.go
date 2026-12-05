@@ -399,3 +399,18 @@ func TestUpdaterVerifiesAndStagesSignedRelease(t *testing.T) {
 		})
 	}
 }
+
+func TestCanceledDownloadDoesntRestart(t *testing.T) {
+	canInstall(t)
+	installer := &fakeInstaller{}
+	s := &SelfUpdateService{library: &LibraryService{}, installer: installer}
+	_ = s.check(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // as when the user presses Cancel while it downloads
+	if err := s.Install(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Install = %v, want context.Canceled", err)
+	}
+	if strings.Contains(strings.Join(installer.calls, ","), "restart") || s.library.quitting.Load() {
+		t.Errorf("a canceled update went on to restart: calls %v", installer.calls)
+	}
+}

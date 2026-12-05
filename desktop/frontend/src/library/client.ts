@@ -88,8 +88,11 @@ export interface LibraryClient {
 
   /** This build's version, and a newer Cubby if one was found. */
   selfUpdate(): Promise<SelfUpdateStatus>;
-  /** Downloads the newer Cubby, checks its signature, and restarts into it. */
-  installSelfUpdate(): Promise<void>;
+  /**
+   * Downloads the newer Cubby, checks its signature, and restarts into it.
+   * cancel stops the download; done then rejects.
+   */
+  installSelfUpdate(): { done: Promise<void>; cancel: () => void };
   /** Calls listener when a newer Cubby is found, or with null when the update offered is withdrawn. */
   onSelfUpdate(listener: (update: SelfUpdate | null) => void): () => void;
 
@@ -200,7 +203,10 @@ const desktopClient: LibraryClient = {
     const status = await SelfUpdateService.Status();
     return { enabled: status.enabled, version: status.version, available: status.available ?? null, blocked: status.blocked };
   },
-  installSelfUpdate: () => SelfUpdateService.Install(),
+  installSelfUpdate: () => {
+    const call = SelfUpdateService.Install();
+    return { done: call, cancel: () => call.cancel() };
+  },
   onSelfUpdate: (listener) => Events.On("cubby:update", (event) => listener(event.data.version ? event.data : null)),
 
   chooseAppFile: () => LibraryService.ChooseAppFile(),
