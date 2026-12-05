@@ -197,7 +197,7 @@ func (lib *Library) writable() error {
 }
 
 // Close stops every running app and any setup in progress, and closes the
-// library.
+// library. Apps that can't be stopped are left for the next start.
 func (lib *Library) Close() error {
 	lib.cancel()
 	lib.mu.Lock()
@@ -211,7 +211,13 @@ func (lib *Library) Close() error {
 	errs := make([]error, len(running))
 	var stops sync.WaitGroup
 	for i, inst := range running {
-		stops.Go(func() { errs[i] = inst.Stop() })
+		stops.Go(func() {
+			if errs[i] = inst.Stop(); inst.alive() {
+				// Not waited for. Its session stays open, so the next start
+				// ends the app, or finds that it's gone.
+				lib.unwatch(inst)
+			}
+		})
 	}
 	stops.Wait()
 	lib.setups.Wait()

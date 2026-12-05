@@ -296,3 +296,22 @@ func TestUpdatingAfterAFailedRollback(t *testing.T) {
 		})
 	}
 }
+
+// A folder app's first install whose setup failed is tried again, to the end.
+func TestUpdatingAFolderAppThatNeverWorked(t *testing.T) {
+	const id = "dev.john.textbook"
+	for range 5 { // whether or not the setup has begun by then
+		t.Setenv(layout.HomeEnv, t.TempDir())
+		dir := appFolder(t, setupApp("1.0.0", untilNeeded)["cubby.toml"], "run")
+		if code, stdout, _ := run(t, "import", dir); code != 1 || !strings.Contains(stdout, "Setup failed") {
+			t.Fatalf("import: exit %d, stdout:\n%s", code, stdout)
+		}
+		if code, stdout, stderr := run(t, "update", id); code != 1 || !strings.Contains(stdout, "Setup failed") {
+			t.Errorf("update that fails again: exit %d, stdout:\n%s\nstderr %q", code, stdout, stderr)
+		}
+		need(t)
+		if code, stdout, stderr := run(t, "update", id); code != 0 || !strings.Contains(stdout, "Ready: Interactive Textbook is on version 1.0.0") {
+			t.Errorf("update that works: exit %d, stdout:\n%s\nstderr %q", code, stdout, stderr)
+		}
+	}
+}

@@ -98,14 +98,20 @@ func TestListingAHundredAppsIsFast(t *testing.T) {
 	if _, err := lib.Apps(ctx); err != nil { // warm the manifest cache, as the first load after start does
 		t.Fatal(err)
 	}
-	start := time.Now()
-	apps, err := lib.Apps(ctx)
-	elapsed := time.Since(start)
-	if err != nil || len(apps) != 100 {
-		t.Fatalf("Apps() = %d apps, %v", len(apps), err)
+	// The quickest of several, so that whatever else the machine is doing
+	// doesn't count. It's normally about 1 ms, or 10 ms under -race.
+	best := time.Hour
+	for range 20 {
+		start := time.Now()
+		apps, err := lib.Apps(ctx)
+		best = min(best, time.Since(start))
+		if err != nil || len(apps) != 100 {
+			t.Fatalf("Apps() = %d apps, %v", len(apps), err)
+		}
 	}
-	if elapsed > 100*time.Millisecond {
-		t.Errorf("listing 100 apps took %s, want well under the 300 ms render budget", elapsed)
+	t.Logf("listing 100 apps takes %s", best)
+	if best > 50*time.Millisecond {
+		t.Errorf("listing 100 apps took %s, want well under the 300 ms render budget", best)
 	}
 }
 

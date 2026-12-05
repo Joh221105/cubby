@@ -132,11 +132,15 @@ func startTree(t *testing.T, role string) (*Group, int) {
 
 func startTreeFrom(t *testing.T, cmd *exec.Cmd) (*Group, int) {
 	t.Helper()
-	out, err := cmd.StdoutPipe()
+	// Not cmd.StdoutPipe, which is closed once the program exits.
+	out, stdout, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer out.Close() //nolint:errcheck // only read from
+	cmd.Stdout = stdout
 	g, err := Start(cmd)
+	_ = stdout.Close() // the program has its own
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,5 +191,100 @@ func TestPidsListsTheWholeTree(t *testing.T) {
 	}
 	if !slices.Contains(pids, g.Pid()) || !slices.Contains(pids, childPid) {
 		t.Errorf("Pids() = %v, want the program (%d) and its child (%d)", pids, g.Pid(), childPid)
+	}
+}
+
+// stubborn is a group that can't be stopped as usual.
+type stubborn struct {
+	system
+	terminateErr error
+	killErr      error
+	immortal     bool // kill does nothing
+}
+
+func (s *stubborn) terminate(pid int) error {
+	if s.terminateErr != nil {
+		return s.terminateErr
+	}
+	return s.system.terminate(pid)
+}
+
+func (s *stubborn) kill(pid int) error {
+	if s.immortal {
+		return s.killErr
+	}
+	return errors.Join(s.system.kill(pid), s.killErr)
+}
+
+// startStubborn starts a program, and its child, in a group made stubborn.
+// Both are ended when the test is.
+func startStubborn(t *testing.T, s stubborn) (*Group, int) {
+	t.Helper()
+	g, childPid := startTree(t, "parent")
+	g.Grace, g.KillWait = 200*time.Millisecond, 300*time.Millisecond
+	g.mu.Lock()
+	s.system = g.sys
+	g.sys = &s
+	g.mu.Unlock()
+	t.Cleanup(func() {
+		g.mu.Lock()
+		s.immortal = false
+		_ = g.sys.kill(g.Pid())
+		g.mu.Unlock()
+		<-g.Done()
+		assertGone(t, g.Pid(), "the program")
+		assertGone(t, childPid, "its child")
+	})
+	return g, childPid
+}
+
+var errRefused = errors.New("refused")
+
+func TestStopKillsWhatCantBeAsked(t *testing.T) {
+	for name, s := range map[string]stubborn{
+		"asking fails":              {terminateErr: errRefused},
+		"both fail, but it's ended": {terminateErr: errRefused, killErr: errRefused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, childPid := startStubborn(t, s)
+			if err := g.Stop(); err != nil {
+				t.Errorf("Stop() = %v", err)
+			}
+			assertGone(t, g.Pid(), "the program")
+			assertGone(t, childPid, "its child")
+		})
+	}
+}
+
+func TestStopGivesUpOnWhatCantBeKilled(t *testing.T) {
+	errKill := errors.New("kill refused")
+	for name, c := range map[string]struct {
+		group stubborn
+		want  []error
+	}{
+		"killing does nothing": {stubborn{immortal: true, terminateErr: errNoGracefulStop}, nil},
+		"asking fails too":     {stubborn{immortal: true, terminateErr: errRefused}, []error{errRefused}},
+		"both fail":            {stubborn{immortal: true, terminateErr: errRefused, killErr: errKill}, []error{errRefused, errKill}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, _ := startStubborn(t, c.group)
+			for range 2 { // it can be tried again
+				stopped := make(chan error, 1)
+				go func() { stopped <- g.Stop() }()
+				select {
+				case err := <-stopped:
+					for _, want := range append(c.want, ErrStillRunning) {
+						if !errors.Is(err, want) {
+							t.Errorf("Stop() = %v, want %v in it", err, want)
+						}
+					}
+					if errors.Is(err, errNoGracefulStop) {
+						t.Errorf("Stop() = %v, which is no one's problem", err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Error("Stop() is still waiting")
+				}
+			}
+		})
 	}
 }
