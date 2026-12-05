@@ -438,7 +438,7 @@ Done when the interactive textbook, in a private repo, installs on a second mach
 
 - [x] Update from source or GitHub, version history, one-click rollback
 - [x] `.cubby` export, and open-file import with updates matched by app id
-- [ ] Uninstall and Free up space
+- [x] Uninstall and Free up space
 - [ ] Cubby self-update through the Wails v3 updater
 - [ ] Demo video and write-up
 
