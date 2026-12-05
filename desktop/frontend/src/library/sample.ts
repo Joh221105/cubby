@@ -315,7 +315,7 @@ export function sampleClient(now: number): LibraryClient {
     discard: async (reviewId) => void reviews.delete(reviewId),
     checkForUpdates: () => delay(600),
     // The browser preview shows an update, so its dialog can be tried.
-    selfUpdate: async () => ({ enabled: true, version: "0.1.0", available: { version: "0.2.0", notes: "" } }),
+    selfUpdate: async () => ({ enabled: true, version: "0.1.0", available: { version: "0.2.0", notes: "" }, blocked: "" }),
     installSelfUpdate: () => delay(1500),
     onSelfUpdate: () => () => undefined,
     chooseAppFile: async () => "/Users/friend/Downloads/Interactive-Textbook-1.1.0.cubby",

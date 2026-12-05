@@ -86,7 +86,8 @@ export interface ReviewResult {
 }
 
 /**
- * SelfUpdate is a newer release of Cubby, as the UI shows it.
+ * SelfUpdate is a newer release of Cubby, as the UI shows it. The event
+ * carries an empty one when an update that was offered is withdrawn.
  */
 export interface SelfUpdate {
     "version": string;
@@ -103,6 +104,12 @@ export interface SelfUpdateStatus {
     "enabled": boolean;
     "version": string;
     "available": SelfUpdate | null;
+
+    /**
+     * Blocked says why an available update can't install on this machine,
+     * such as Cubby running from a folder it can't write to.
+     */
+    "blocked": string;
 }
 
 /**

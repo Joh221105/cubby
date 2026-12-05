@@ -44,4 +44,4 @@ These are the boundaries where a bug is a vulnerability worth reporting:
 - Apps inherit the environment Cubby was started with. If you set `CUBBY_GITHUB_TOKEN`, or keep other secrets in your environment, apps can read them.
 - A signed-in user's keychain entry is readable by programs running as that user, as the OS allows. An installed app is such a program.
 - Release builds are unsigned: macOS builds are only ad-hoc signed and not notarized, and Windows builds have no signature. The first download is only as trustworthy as GitHub; updates after it are checked against Cubby's own update key.
-- Whoever holds the update signing key (the `CUBBY_UPDATE_SIGNING_KEY` secret) can ship an update every installed Cubby accepts.
+- Whoever holds the update signing key (the `CUBBY_UPDATE_SIGNING_KEY` secret of the `release` environment) can ship an update every installed Cubby accepts.

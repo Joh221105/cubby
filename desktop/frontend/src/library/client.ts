@@ -90,8 +90,8 @@ export interface LibraryClient {
   selfUpdate(): Promise<SelfUpdateStatus>;
   /** Downloads the newer Cubby, checks its signature, and restarts into it. */
   installSelfUpdate(): Promise<void>;
-  /** Calls listener when a newer Cubby is found. */
-  onSelfUpdate(listener: (update: SelfUpdate) => void): () => void;
+  /** Calls listener when a newer Cubby is found, or with null when the update offered is withdrawn. */
+  onSelfUpdate(listener: (update: SelfUpdate | null) => void): () => void;
 
   // .cubby files
   /** Asks for a .cubby file; "" if the user canceled. */
@@ -198,10 +198,10 @@ const desktopClient: LibraryClient = {
 
   selfUpdate: async () => {
     const status = await SelfUpdateService.Status();
-    return { enabled: status.enabled, version: status.version, available: status.available ?? null };
+    return { enabled: status.enabled, version: status.version, available: status.available ?? null, blocked: status.blocked };
   },
   installSelfUpdate: () => SelfUpdateService.Install(),
-  onSelfUpdate: (listener) => Events.On("cubby:update", (event) => listener(event.data)),
+  onSelfUpdate: (listener) => Events.On("cubby:update", (event) => listener(event.data.version ? event.data : null)),
 
   chooseAppFile: () => LibraryService.ChooseAppFile(),
   prepareFile: async (path) => reviewFromGo(await LibraryService.PrepareFile(path)),

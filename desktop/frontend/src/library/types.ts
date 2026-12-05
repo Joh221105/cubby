@@ -198,6 +198,8 @@ export interface SelfUpdateStatus {
   enabled: boolean;
   version: string;
   available: SelfUpdate | null;
+  /** Why the available update can't install here, or "". */
+  blocked: string;
 }
 
 export interface GitHubAccount {

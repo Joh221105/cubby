@@ -95,12 +95,21 @@ export default function App() {
     void client?.account().then(setAccount).catch(() => undefined); // the sidebar just won't show the account
   }, [client]);
 
-  // A newer Cubby, found at startup or by a later check.
+  // A newer Cubby, found at startup or by a later check. An event can beat
+  // the first status back, so the status never undoes what an event said.
   useEffect(() => {
-    void client?.selfUpdate().then(setSelfUpdate).catch(() => undefined); // there's just no update offer
-    return client?.onSelfUpdate((available) =>
-      setSelfUpdate((status) => ({ enabled: true, version: status?.version ?? "", available })),
-    );
+    let heard = false;
+    void client
+      ?.selfUpdate()
+      .then((status) => setSelfUpdate((current) => (heard && current ? { ...status, available: current.available } : status)))
+      .catch(() => undefined); // there's just no update offer
+    return client?.onSelfUpdate((available) => {
+      heard = true;
+      setSelfUpdate((status) => ({ enabled: true, version: status?.version ?? "", blocked: status?.blocked ?? "", available }));
+      if (!available) {
+        setUpdatingSelf(false);
+      }
+    });
   }, [client]);
 
   const queueInstall = useCallback((start: InstallStart) => {
@@ -298,6 +307,7 @@ export default function App() {
         <SelfUpdateDialog
           update={selfUpdate.available}
           current={selfUpdate.version}
+          blocked={selfUpdate.blocked}
           running={apps.filter((app) => app.status === "running").length}
           install={client.installSelfUpdate}
           onWhatsNew={() =>

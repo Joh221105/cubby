@@ -4,13 +4,14 @@ import { describe, expect, it, vi } from "vitest";
 import { button, click, press, render, text } from "../test/dom";
 import { SelfUpdateDialog } from "./SelfUpdateDialog";
 
-async function show(running: number, install: () => Promise<void>) {
+async function show(running: number, install: () => Promise<void>, blocked = "") {
   const onClose = vi.fn();
   const onWhatsNew = vi.fn();
   await render(
     <SelfUpdateDialog
       update={{ version: "0.2.0", notes: "" }}
       current="0.1.0"
+      blocked={blocked}
       running={running}
       install={install}
       onWhatsNew={onWhatsNew}
@@ -60,6 +61,16 @@ describe("updating Cubby", () => {
     expect(text()).toContain("The signature doesn't match");
     await click(button("Restart and update"));
     expect(install).toHaveBeenCalledTimes(2);
+  });
+
+  it("says why it can't update this copy, and doesn't try", async () => {
+    const install = vi.fn(() => new Promise<void>(() => {}));
+    await show(1, install, "macOS is running Cubby from a temporary copy, so it can't update itself");
+    expect(text()).toContain("macOS is running Cubby from a temporary copy, so it can't update itself.");
+    expect(text()).not.toContain("will stop");
+    expect(button("Stop apps and update").disabled).toBe(true);
+    await click(button("Stop apps and update"));
+    expect(install).not.toHaveBeenCalled();
   });
 
   it("links to what's new", async () => {

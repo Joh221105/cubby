@@ -8,6 +8,8 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -18,6 +20,7 @@ import (
 	ghupdate "github.com/wailsapp/wails/v3/pkg/updater/providers/github"
 
 	"github.com/Joh221105/cubby/internal/httpclient"
+	"github.com/Joh221105/cubby/internal/library"
 	"github.com/Joh221105/cubby/internal/updatesig"
 )
 
@@ -40,7 +43,8 @@ func init() {
 	application.RegisterEvent[SelfUpdate](selfUpdateEvent)
 }
 
-// SelfUpdate is a newer release of Cubby, as the UI shows it.
+// SelfUpdate is a newer release of Cubby, as the UI shows it. The event
+// carries an empty one when an update that was offered is withdrawn.
 type SelfUpdate struct {
 	Version string `json:"version"`
 	Notes   string `json:"notes"`
@@ -52,6 +56,9 @@ type SelfUpdateStatus struct {
 	Enabled   bool        `json:"enabled"`
 	Version   string      `json:"version"`
 	Available *SelfUpdate `json:"available"`
+	// Blocked says why an available update can't install on this machine,
+	// such as Cubby running from a folder it can't write to.
+	Blocked string `json:"blocked"`
 }
 
 // SelfUpdateService checks GitHub Releases for a newer Cubby and installs it
@@ -82,7 +89,7 @@ func (s *SelfUpdateService) ServiceStartup(context.Context, application.ServiceO
 		return nil
 	}
 	app := application.Get()
-	provider, err := newSignedReleases(releasesRepo, "", "https://github.com", httpclient.New())
+	provider, err := newSignedReleases(releasesRepo, "", "https://github.com", httpclient.New(), updatesig.PublicKeyBytes())
 	if err != nil {
 		log.Printf("self-update off: %v", err)
 		return nil
@@ -140,7 +147,13 @@ func (s *SelfUpdateService) check(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if release == nil {
-		s.available = nil
+		if s.available != nil {
+			// The release was withdrawn: take the offer back.
+			s.available = nil
+			if app := application.Get(); app != nil {
+				app.Event.Emit(selfUpdateEvent, SelfUpdate{})
+			}
+		}
 		return nil
 	}
 	found := &SelfUpdate{Version: release.Version, Notes: release.Notes}
@@ -157,7 +170,11 @@ func (s *SelfUpdateService) check(ctx context.Context) error {
 func (s *SelfUpdateService) Status() SelfUpdateStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return SelfUpdateStatus{Enabled: s.installer != nil, Version: version, Available: s.available}
+	status := SelfUpdateStatus{Enabled: s.installer != nil, Version: version, Available: s.available}
+	if status.Available != nil {
+		status.Blocked = installBlocker()
+	}
+	return status
 }
 
 // Install downloads the update found by the last check, verifies its
@@ -169,6 +186,14 @@ func (s *SelfUpdateService) Install(ctx context.Context) error {
 	s.mu.Unlock()
 	if installer == nil || available == nil {
 		return errors.New("there's no update to install")
+	}
+	if blocked := installBlocker(); blocked != "" {
+		return errors.New(blocked)
+	}
+	// Quitting cancels setups, and Wails's helper gives up on a Cubby that
+	// takes more than 30 seconds to quit, so don't start while one runs.
+	if names := s.settingUp(ctx); len(names) > 0 {
+		return fmt.Errorf("wait for %s to finish setting up, then update", strings.Join(names, " and "))
 	}
 	if err := installer.DownloadAndInstall(ctx); err != nil {
 		return fmt.Errorf("couldn't install Cubby %s: %w", available.Version, err)
@@ -185,14 +210,68 @@ func (s *SelfUpdateService) Install(ctx context.Context) error {
 	return nil
 }
 
+// settingUp names the apps whose setup is running.
+func (s *SelfUpdateService) settingUp(ctx context.Context) []string {
+	if s.library == nil || s.library.lib == nil {
+		return nil
+	}
+	apps, err := s.library.lib.Apps(ctx)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, app := range apps {
+		if app.Status == library.StatusInstalling || (app.Incoming != nil && app.Incoming.Status == library.StatusInstalling) {
+			names = append(names, app.Name)
+		}
+	}
+	return names
+}
+
+// installBlocker says why Cubby can't replace itself here, or "" if it can.
+// The updater stages the new version next to the current one and swaps it
+// in, so it needs to write to the folder Cubby is in.
+var installBlocker = func() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return blockerFor(installTarget(exe))
+}
+
+// installTarget is what an update replaces: Cubby.app on macOS, the
+// executable elsewhere.
+func installTarget(exe string) string {
+	if dir := filepath.Dir(exe); filepath.Base(dir) == "MacOS" && filepath.Base(filepath.Dir(dir)) == "Contents" {
+		return filepath.Dir(filepath.Dir(dir))
+	}
+	return exe
+}
+
+func blockerFor(target string) string {
+	if strings.Contains(target, "/AppTranslocation/") {
+		return "macOS is running Cubby from a temporary copy, so it can't update itself. Move Cubby to your Applications folder, open it from there, and try again"
+	}
+	dir := filepath.Dir(target)
+	probe, err := os.MkdirTemp(dir, ".cubby-update-check-")
+	if err != nil {
+		return fmt.Sprintf("Cubby can't write to %s, so it can't replace itself. Move Cubby to a folder you can change, such as Applications, or download the new version from GitHub", dir)
+	}
+	_ = os.Remove(probe)
+	return ""
+}
+
 // signedReleases reads Cubby's releases through Wails's GitHub provider and
-// adds each update's signature, published next to it as "<archive>.sig". The
-// updater checks it against the pinned key, and refuses releases without one.
+// adds each update's signatures, published next to it as "<archive>.sig". It
+// refuses a release unless the key says its archive is that version (so an
+// old archive can't come back under a newer tag), and hands the digest
+// signature to the updater, which checks it against the downloaded bytes.
 type signedReleases struct {
-	inner updater.Provider
-	repo  string
-	web   string // https://github.com, where release files download from
-	http  *http.Client
+	inner     updater.Provider
+	repo      string
+	web       string // https://github.com, where release files download from
+	http      *http.Client
+	publicKey []byte
 }
 
 // maxSignatureSize bounds a signature file; a real one is under 100 bytes.
@@ -200,7 +279,7 @@ const maxSignatureSize = 1024
 
 // newSignedReleases reads repo's releases from the GitHub API at api ("" for
 // api.github.com) and their files from web.
-func newSignedReleases(repo, api, web string, client *http.Client) (*signedReleases, error) {
+func newSignedReleases(repo, api, web string, client *http.Client, publicKey []byte) (*signedReleases, error) {
 	inner, err := ghupdate.New(ghupdate.Config{
 		Repository:    repo,
 		BaseURL:       api,
@@ -211,7 +290,7 @@ func newSignedReleases(repo, api, web string, client *http.Client) (*signedRelea
 	if err != nil {
 		return nil, err
 	}
-	return &signedReleases{inner: inner, repo: repo, web: strings.TrimSuffix(web, "/"), http: client}, nil
+	return &signedReleases{inner: inner, repo: repo, web: strings.TrimSuffix(web, "/"), http: client, publicKey: publicKey}, nil
 }
 
 func (p *signedReleases) Name() string { return "github" }
@@ -234,12 +313,16 @@ func (p *signedReleases) Check(ctx context.Context, req updater.CheckRequest) (*
 	if err != nil {
 		return nil, fmt.Errorf("release %s: signature: %w", release.Version, err)
 	}
-	sig, err := updatesig.ParseSignature(file)
+	sigs, err := updatesig.ParseSignatures(file)
+	if err != nil {
+		return nil, fmt.Errorf("release %s: %w", release.Version, err)
+	}
+	err = updatesig.VerifyStatement(p.publicKey, release.Version, release.Artifact.Filename, release.Verification.Digest, sigs)
 	if err != nil {
 		return nil, fmt.Errorf("release %s: %w", release.Version, err)
 	}
 	release.Verification.SignatureAlgo = updatesig.Algo
-	release.Verification.Signature = sig
+	release.Verification.Signature = sigs.Digest
 	return release, nil
 }
 

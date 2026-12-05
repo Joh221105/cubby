@@ -35,7 +35,11 @@ type fakeReleases struct {
 	noSums  bool
 	server  *httptest.Server
 	sigKey  ed25519.PrivateKey
+	pub     ed25519.PublicKey
 	archive string
+	// signedAs, when set, is the version and archive name the signature was
+	// really made for, as when an old archive is attached to a newer tag.
+	signedAs [2]string
 }
 
 func newFakeReleases(t *testing.T, tag string) (*fakeReleases, ed25519.PublicKey) {
@@ -44,7 +48,7 @@ func newFakeReleases(t *testing.T, tag string) (*fakeReleases, ed25519.PublicKey
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeReleases{tag: tag, sigKey: priv, archive: "Cubby-" + strings.TrimPrefix(tag, "v") + "-macos-universal-update.zip"}
+	f := &fakeReleases{tag: tag, sigKey: priv, pub: pub, archive: "Cubby-" + strings.TrimPrefix(tag, "v") + "-macos-universal-update.zip"}
 	f.files = map[string][]byte{
 		f.archive: []byte("Cubby.app, zipped"),
 		"Cubby-" + strings.TrimPrefix(tag, "v") + "-macos-universal.dmg": []byte("disk image"),
@@ -73,7 +77,11 @@ func (f *fakeReleases) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/asset/"):
 		_, _ = w.Write(files[strings.TrimPrefix(r.URL.Path, "/asset/")])
 	case r.URL.Path == fmt.Sprintf("/%s/releases/download/%s/%s.sig", releasesRepo, f.tag, f.archive) && !f.noSig:
-		_, _ = w.Write(updatesig.Sign(f.sigKey, sum[:]))
+		version, archive := strings.TrimPrefix(f.tag, "v"), f.archive
+		if f.signedAs[0] != "" {
+			version, archive = f.signedAs[0], f.signedAs[1]
+		}
+		_, _ = w.Write(updatesig.Sign(f.sigKey, version, archive, sum[:]))
 	default:
 		http.NotFound(w, r)
 	}
@@ -81,7 +89,12 @@ func (f *fakeReleases) serve(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeReleases) provider(t *testing.T) *signedReleases {
 	t.Helper()
-	p, err := newSignedReleases(releasesRepo, f.server.URL+"/api", f.server.URL, f.server.Client())
+	return f.providerPinning(t, f.pub)
+}
+
+func (f *fakeReleases) providerPinning(t *testing.T, key []byte) *signedReleases {
+	t.Helper()
+	p, err := newSignedReleases(releasesRepo, f.server.URL+"/api", f.server.URL, f.server.Client(), key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +134,17 @@ func TestUnsignedOrUnchecksummedReleasesAreRefused(t *testing.T) {
 	}
 }
 
+// A genuine old archive attached to a newer tag would downgrade every Cubby
+// that took it.
+func TestOldArchiveUnderNewTagIsRefused(t *testing.T) {
+	f, _ := newFakeReleases(t, "v9.9.9")
+	f.signedAs = [2]string{"1.0.0", "Cubby-1.0.0-macos-universal-update.zip"}
+	_, err := f.provider(t).Check(context.Background(), onMac)
+	if err == nil || !strings.Contains(err.Error(), "wasn't signed as") {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+}
+
 func TestNoUpdateWhenCurrent(t *testing.T) {
 	f, _ := newFakeReleases(t, "v0.1.0")
 	release, err := f.provider(t).Check(context.Background(), onMac)
@@ -157,11 +181,23 @@ func TestMatchUpdateArchive(t *testing.T) {
 type fakeInstaller struct {
 	calls      []string
 	restartErr error
+	withdrawn  bool
 }
 
 func (f *fakeInstaller) Check(context.Context) (*updater.Release, error) {
 	f.calls = append(f.calls, "check")
+	if f.withdrawn {
+		return nil, nil
+	}
 	return &updater.Release{Version: "0.2.0", Notes: "What's new"}, nil
+}
+
+// canInstall makes installBlocker say yes for the length of a test.
+func canInstall(t *testing.T) {
+	t.Helper()
+	saved := installBlocker
+	installBlocker = func() string { return "" }
+	t.Cleanup(func() { installBlocker = saved })
 }
 
 func (f *fakeInstaller) DownloadAndInstall(context.Context) error {
@@ -175,6 +211,7 @@ func (f *fakeInstaller) Restart(context.Context) error {
 }
 
 func TestInstallRestartsWithoutAskingAgain(t *testing.T) {
+	canInstall(t)
 	installer := &fakeInstaller{}
 	s := &SelfUpdateService{library: &LibraryService{}, installer: installer}
 	if err := s.Install(context.Background()); err == nil {
@@ -198,6 +235,7 @@ func TestInstallRestartsWithoutAskingAgain(t *testing.T) {
 }
 
 func TestInstallThatCantRestartKeepsAsking(t *testing.T) {
+	canInstall(t)
 	installer := &fakeInstaller{restartErr: errors.New("no helper")}
 	s := &SelfUpdateService{library: &LibraryService{}, installer: installer}
 	_ = s.check(context.Background())
@@ -206,6 +244,60 @@ func TestInstallThatCantRestartKeepsAsking(t *testing.T) {
 	}
 	if s.library.quitting.Load() {
 		t.Error("quitting stayed set after a failed restart")
+	}
+}
+
+func TestWithdrawnUpdateIsNoLongerOffered(t *testing.T) {
+	installer := &fakeInstaller{}
+	s := &SelfUpdateService{installer: installer}
+	_ = s.check(context.Background())
+	installer.withdrawn = true
+	if err := s.check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Status().Available; got != nil {
+		t.Errorf("Available = %+v after the release was withdrawn", got)
+	}
+}
+
+func TestInstallSaysWhyItCant(t *testing.T) {
+	saved := installBlocker
+	installBlocker = func() string { return "Cubby can't write to /Applications" }
+	t.Cleanup(func() { installBlocker = saved })
+	installer := &fakeInstaller{}
+	s := &SelfUpdateService{installer: installer}
+	_ = s.check(context.Background())
+	if got := s.Status().Blocked; got == "" {
+		t.Error("Status doesn't say why the update can't install")
+	}
+	if err := s.Install(context.Background()); err == nil || !strings.Contains(err.Error(), "can't write") {
+		t.Errorf("Install = %v", err)
+	}
+	if strings.Contains(strings.Join(installer.calls, ","), "download") {
+		t.Error("it downloaded an update it can't install")
+	}
+}
+
+func TestBlockerFor(t *testing.T) {
+	dir := t.TempDir()
+	if got := blockerFor(filepath.Join(dir, "Cubby.app")); got != "" {
+		t.Errorf("a writable folder: %q", got)
+	}
+	if got := blockerFor("/private/var/folders/x/AppTranslocation/ABC/d/Cubby.app"); !strings.Contains(got, "temporary copy") {
+		t.Errorf("a translocated app: %q", got)
+	}
+	if runtime.GOOS != "windows" && os.Getuid() != 0 {
+		locked := filepath.Join(dir, "locked")
+		if err := os.Mkdir(locked, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+		if got := blockerFor(filepath.Join(locked, "Cubby.app")); !strings.Contains(got, "can't write") {
+			t.Errorf("a read-only folder: %q", got)
+		}
+	}
+	if got := installTarget("/Applications/Cubby.app/Contents/MacOS/Cubby"); got != "/Applications/Cubby.app" {
+		t.Errorf("installTarget = %q", got)
 	}
 }
 
@@ -275,21 +367,24 @@ func TestUpdaterVerifiesAndStagesSignedRelease(t *testing.T) {
 			f, signer := newFakeReleases(t, "v0.2.0")
 			f.archive = name
 			f.files = map[string][]byte{name: contents}
+			pinned := tc.pinned(signer)
 			u := updater.New(updaterHost{})
 			err := u.Init(updater.Config{
 				CurrentVersion: "0.1.0",
-				Providers:      []updater.Provider{f.provider(t)},
-				PublicKey:      tc.pinned(signer),
+				Providers:      []updater.Provider{f.providerPinning(t, pinned)},
+				PublicKey:      pinned,
 				Window:         updater.WindowNone,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			release, err := u.Check(context.Background())
-			if err != nil || release == nil {
-				t.Fatalf("Check = %+v, %v", release, err)
+			if err == nil && release == nil {
+				t.Fatal("Check found nothing")
 			}
-			err = u.DownloadAndInstall(context.Background())
+			if err == nil {
+				err = u.DownloadAndInstall(context.Background())
+			}
 			if tc.ok {
 				if err != nil {
 					t.Fatalf("DownloadAndInstall: %v", err)

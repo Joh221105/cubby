@@ -4,8 +4,10 @@ name: Release
 # person to read and publish. Run by hand (workflow_dispatch) it is a dry run:
 # the same builds and checksums as downloadable artifacts, and no release.
 #
-# Builds are unsigned: there are no Apple or Windows certificates, so nothing
-# here needs a secret.
+# Builds are unsigned: there are no Apple or Windows certificates. The only
+# secret is CUBBY_UPDATE_SIGNING_KEY, which signs the archives an installed
+# Cubby updates itself from (D-051). It lives in the "release" environment,
+# which only v* tags may use, and only the sign job reads it, on tag builds.
 on:
   push:
     tags: ["v*"]
@@ -34,18 +36,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Check the update signing key
-        env:
-          EVENT: ${{ github.event_name }}
-          HAS_KEY: ${{ secrets.CUBBY_UPDATE_SIGNING_KEY != '' }}
-        run: |
-          if [ "$HAS_KEY" = true ]; then exit 0; fi
-          message="The secret CUBBY_UPDATE_SIGNING_KEY is empty, so installed copies of Cubby couldn't update to this release. Set it in Settings, under Secrets and variables, Actions (D-051)."
-          if [ "$EVENT" = push ]; then
-            echo "::error::$message"
-            exit 1
-          fi
-          echo "::warning::$message"
       - name: Check there is no release for this tag
         if: github.event_name == 'push'
         env:
@@ -154,7 +144,17 @@ jobs:
           mkdir dist
           cp desktop/bin/Cubby.dmg "dist/Cubby-$VERSION-macos-universal.dmg"
           # What an installed Cubby downloads to update itself: Cubby.app alone.
-          ditto -c -k --keepParent desktop/bin/Cubby.app "dist/Cubby-$VERSION-macos-universal-update.zip"
+          ditto -c -k --norsrc --noextattr --keepParent desktop/bin/Cubby.app "dist/Cubby-$VERSION-macos-universal-update.zip"
+      - name: Check the update archive
+        # The updater needs exactly one top-level entry, and a bundle that
+        # still verifies and is this version once unpacked.
+        run: |
+          zip="dist/Cubby-$VERSION-macos-universal-update.zip"
+          test "$(zipinfo -1 "$zip" | cut -d/ -f1 | sort -u)" = "Cubby.app"
+          out="$(mktemp -d)"
+          ditto -x -k "$zip" "$out"
+          codesign --verify --deep --strict "$out/Cubby.app"
+          test "$("$out/Cubby.app/Contents/MacOS/Cubby" --version)" = "$VERSION"
           tar -czf "dist/cubby-cli-$VERSION-macos-universal.tar.gz" cubby
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -226,6 +226,17 @@ jobs:
           Compress-Archive -Path cubby.exe -DestinationPath "dist/cubby-cli-$env:VERSION-windows-amd64.zip"
           # What an installed Cubby downloads to update itself: Cubby.exe alone.
           Compress-Archive -Path desktop/bin/Cubby.exe -DestinationPath "dist/Cubby-$env:VERSION-windows-amd64-update.zip"
+      - name: Check the update archive
+        # The updater needs exactly one top-level entry: Cubby.exe, this version.
+        shell: pwsh
+        run: |
+          $zip = "dist/Cubby-$env:VERSION-windows-amd64-update.zip"
+          $out = Join-Path $env:RUNNER_TEMP update
+          Expand-Archive -Path $zip -DestinationPath $out
+          $entries = @(Get-ChildItem $out)
+          if ($entries.Count -ne 1 -or $entries[0].Name -ne "Cubby.exe") { throw "the update archive holds $($entries.Name)" }
+          $got = (& "$out/Cubby.exe" --version | Out-String).Trim()
+          if ($got -ne $env:VERSION) { throw "Cubby.exe --version is '$got', not $env:VERSION" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build-windows
@@ -233,9 +244,60 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Signs the update archives an installed Cubby downloads: tag builds only,
+  # so a dry run from a branch never yields archives every Cubby would accept.
+  # The key is a secret of the "release" environment, which only v* tags may
+  # use, so a workflow on another branch can't read it.
+  sign:
+    name: Sign updates
+    needs: [version, macos, windows]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-*
+          path: dist
+          merge-multiple: true
+      - name: Sign the update archives
+        # sign-update checks each signature against the key Cubby pins
+        # (internal/updatesig), so a wrong secret fails here.
+        env:
+          CUBBY_UPDATE_SIGNING_KEY: ${{ secrets.CUBBY_UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$CUBBY_UPDATE_SIGNING_KEY" ]; then
+            echo "::error::The release environment's secret CUBBY_UPDATE_SIGNING_KEY is empty, so installed copies of Cubby couldn't update to this release (D-051)."
+            exit 1
+          fi
+          updates=(dist/*-update.zip)
+          test "${#updates[@]}" -eq 2
+          go run ./cmd/sign-update -version "$VERSION" "${updates[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-signatures
+          path: dist/*.sig
+          if-no-files-found: error
+          retention-days: 14
+
   checksums:
     name: Checksums
-    needs: [macos, windows]
+    needs: [macos, windows, sign]
+    # A dry run skips signing; a tag build needs it to have passed.
+    if: >-
+      !cancelled() && needs.macos.result == 'success' && needs.windows.result == 'success' &&
+      (needs.sign.result == 'success' || (needs.sign.result == 'skipped' && github.event_name != 'push'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -244,35 +306,17 @@ jobs:
           pattern: build-*
           path: dist
           merge-multiple: true
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.sign.result == 'success'
         with:
-          persist-credentials: false
-          path: src
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          check-latest: true
-          cache: false
-      - name: Sign the update archives
-        # An installed Cubby only accepts an update signed with the key it
-        # pins (internal/updatesig). sign-update checks each signature against
-        # that key, so a wrong secret fails here. A dry run without the secret
-        # skips signing; preflight refuses a tag build without it.
-        env:
-          CUBBY_UPDATE_SIGNING_KEY: ${{ secrets.CUBBY_UPDATE_SIGNING_KEY }}
-        run: |
-          test "$(find dist -type f | wc -l)" -eq 6
-          if [ -z "$CUBBY_UPDATE_SIGNING_KEY" ]; then
-            echo "::warning::Not signing the update archives: CUBBY_UPDATE_SIGNING_KEY is empty."
-            exit 0
-          fi
-          updates=("$PWD"/dist/*-update.zip)
-          test "${#updates[@]}" -eq 2
-          (cd src && go run ./cmd/sign-update "${updates[@]}")
+          name: update-signatures
+          path: dist
       - name: Write SHA256SUMS
         working-directory: dist
+        env:
+          SIGNED: ${{ needs.sign.result == 'success' }}
         run: |
-          test "$(find . -type f | wc -l)" -ge 6
+          test "$(find . -type f | wc -l)" -eq "$([ "$SIGNED" = true ] && echo 8 || echo 6)"
           sha256sum -- * > ../SHA256SUMS
           mv ../SHA256SUMS .
           sha256sum --check --strict SHA256SUMS
