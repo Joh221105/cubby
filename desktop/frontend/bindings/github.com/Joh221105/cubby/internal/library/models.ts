@@ -144,6 +144,12 @@ export interface ImportResult {
     "unchanged": boolean;
 
     /**
+     * SetupStarted is true when the import started the version's setup,
+     * which may already be over by the time this is returned.
+     */
+    "setupStarted": boolean;
+
+    /**
      * Diagnostics are the manifest's errors and warnings.
      */
     "diagnostics": manifest$0.Diagnostics;

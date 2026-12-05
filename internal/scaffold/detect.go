@@ -94,6 +94,12 @@ func (p *project) draft(folder, author string) Draft {
 	if p.exists("data") {
 		d.Notes = append(d.Notes, "data/ is excluded, so your local data isn't copied; apps should keep data in $CUBBY_DATA_DIR (see [launch].env).")
 	}
+	// Notes can name the project's own files, and they're printed to a
+	// terminal: no control characters or line breaks from file names.
+	d.NotOneApp = plainText(d.NotOneApp)
+	for i, note := range d.Notes {
+		d.Notes[i] = plainText(note)
+	}
 	return d
 }
 

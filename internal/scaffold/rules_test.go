@@ -413,3 +413,60 @@ func memProject(files map[string]string, rules Rules) *project {
 	}
 	return p
 }
+
+// Notes name the project's files and are printed to a terminal, so a folder
+// name can't carry escape sequences or line breaks into it.
+func TestNotesArePlainText(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows doesn't allow these characters in names")
+	}
+	dir := t.TempDir()
+	odd := "a\x1b[31mRED\nschema = 2"
+	write(t, filepath.Join(dir, odd, "package.json"), `{"dependencies": {"express": "4"}}`)
+	write(t, filepath.Join(dir, "web", "package.json"), `{"dependencies": {"next": "1"}}`)
+	d := Detect(dir, "john")
+	if d.NotOneApp == "" {
+		t.Fatal("two services weren't noticed")
+	}
+	for _, note := range append(d.Notes, d.NotOneApp) {
+		if strings.ContainsAny(note, "\x1b\n\r") {
+			t.Errorf("note %q has control characters", note)
+		}
+	}
+}
+
+// Megabytes of source code can't use up what's left for reading the files
+// that say what the project is.
+func TestManifestsOutliveTheSourceBudget(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "requirements.txt"), "fastapi\nuvicorn\n")
+	write(t, filepath.Join(dir, "main.py"), "from fastapi import FastAPI\napp = FastAPI()\n")
+	big := strings.Repeat("x = 1  # generated\n", maxFileBytes/19+1)
+	for i := range maxReadBytes/maxFileBytes + 10 {
+		write(t, filepath.Join(dir, fmt.Sprintf("g%03d.py", i)), big)
+	}
+	d := Detect(dir, "john")
+	if !strings.Contains(d.Run, "uvicorn") {
+		t.Errorf("Run = %q, want uvicorn: requirements.txt went unread; notes %q", d.Run, d.Notes)
+	}
+}
+
+func TestPoetryPythonAfterExtras(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "pyproject.toml"), "[tool.poetry.dependencies]\nfoo = {version = \"1\", extras = [\"a\"]}\npython = \"~3.10\"\n\n[tool.poetry.group.dev.dependencies]\npython = \"~3.9\"\n")
+	write(t, filepath.Join(dir, "app.py"), "import streamlit as st\n")
+	if d := Detect(dir, "john"); d.RuntimeVersion != "3.10" {
+		t.Errorf("RuntimeVersion = %q, want 3.10", d.RuntimeVersion)
+	}
+}
+
+// A port in the code is only used if a manifest can take it.
+func TestOutOfRangePortsAreIgnored(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "app.py"), "import gradio as gr\ngr.Interface(fn=f).launch(server_port=99999)\n")
+	d := Detect(dir, "john")
+	if d.Port == "99999" {
+		t.Errorf("Port = %q", d.Port)
+	}
+	assertSound(t, d)
+}

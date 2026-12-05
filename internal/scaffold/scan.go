@@ -18,6 +18,11 @@ const (
 	maxDirEntries = 5_000   // files and folders in any one folder
 	maxFileBytes  = 1 << 17 // read from any one file
 	maxReadBytes  = 1 << 24 // read in all
+	// sourceReserve is kept from source files for the small files that say
+	// what the project is (requirements.txt, package.json, pyproject.toml),
+	// which are read after them: a project with megabytes of generated code
+	// still gets its framework found.
+	sourceReserve = 2 << 20
 )
 
 // skipDirs hold dependencies, build output, or caches, never the app's source.
@@ -118,11 +123,21 @@ func (p *project) exists(rel string) bool {
 // read returns the start of a file, or nothing if it's missing, isn't a
 // regular file, or the budget is spent.
 func (p *project) read(rel string) []byte {
+	return p.readWithin(rel, 0)
+}
+
+// readSource is read for source code, which leaves sourceReserve of the
+// budget for the files that describe the project.
+func (p *project) readSource(rel string) []byte {
+	return p.readWithin(rel, sourceReserve)
+}
+
+func (p *project) readWithin(rel string, keep int64) []byte {
 	rel = path.Clean(rel)
 	if data, ok := p.cache[rel]; ok {
 		return data
 	}
-	if !p.set[rel] || p.left <= 0 {
+	if !p.set[rel] || p.left <= keep {
 		return nil
 	}
 	data := p.readFile(rel)

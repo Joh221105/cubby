@@ -315,3 +315,20 @@ func TestUpdatingAFolderAppThatNeverWorked(t *testing.T) {
 		}
 	}
 }
+
+// An update whose new version has no setup step doesn't say it's setting up,
+// even when the version before it had one.
+func TestUpdateWithoutSetupDoesntWait(t *testing.T) {
+	gh := fakeGitHub(t, false)
+	always := map[bool]string{false: "true", true: "exit 0"}[runtime.GOOS == "windows"]
+	gh.Push("john/textbook", false, "main", "bbbbbbb2", setupApp("1.0.0", always))
+	if code, stdout, stderr := run(t, "import", "-y", "github:john/textbook"); code != 0 || !strings.Contains(stdout, "Setting up") {
+		t.Fatalf("import: exit %d, stdout:\n%s%s", code, stdout, stderr)
+	}
+	gh.Push("john/textbook", false, "main", "ccccccc3", map[string]string{"site/index.html": "",
+		"cubby.toml": strings.Replace(validManifest, `version = "1.0.0"`, `version = "1.1.0"`, 1)})
+	code, stdout, stderr := run(t, "update", "-y", "dev.john.textbook")
+	if code != 0 || strings.Contains(stdout, "Setting up") || !strings.Contains(stdout, "Interactive Textbook 1.1.0") {
+		t.Errorf("update: exit %d, stdout:\n%s%s", code, stdout, stderr)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Joh221105/cubby/internal/layout"
+	"github.com/Joh221105/cubby/internal/proc"
 	"github.com/Joh221105/cubby/internal/store"
 )
 
@@ -330,4 +331,56 @@ func assertNoOpenSessions(t *testing.T, lib *Library) {
 	if open, err := lib.store.OpenSessions(context.Background()); err != nil || len(open) != 0 {
 		t.Errorf("open sessions = %+v, %v; want none", open, err)
 	}
+}
+
+// stubbornRunner is an app that won't end when told to, until the test lets it.
+type stubbornRunner struct{ *fakeRunner }
+
+func (r stubbornRunner) Stop() error { return proc.ErrStillRunning }
+func (r stubbornRunner) end()        { r.once.Do(func() { close(r.done) }) }
+
+// When Cubby gives up stopping an app, the app shows as running (which it
+// is) rather than Stopping forever, and Stop can be tried again.
+func TestStopThatGivesUpShowsTheAppRunning(t *testing.T) {
+	ctx := context.Background()
+	lib, _ := openLibrary(t)
+	const id = textbookID
+	importTextbook(t, lib, "1.0.0")
+	runner := stubbornRunner{newFakeRunner()}
+	inst := newInstance(func() {})
+	inst.runner, inst.starting, inst.cleanup, inst.stderr = runner, false, func() {}, newTailLines(1)
+	close(inst.prepared)
+	lib.mu.Lock()
+	lib.running[id] = inst
+	lib.watchers.Add(1)
+	lib.mu.Unlock()
+	go lib.watch(id, inst)
+
+	for range 2 {
+		if err := lib.Stop(id); !errors.Is(err, proc.ErrStillRunning) {
+			t.Fatalf("Stop() = %v, want ErrStillRunning", err)
+		}
+		if app, err := lib.App(ctx, id); err != nil || app.Status != StatusRunning {
+			t.Fatalf("status = %q, %v; want running", app.Status, err)
+		}
+	}
+	runner.end()
+	eventually(t, func() bool { return !lib.IsRunning(id) }, "the app to end")
+}
+
+// An app that started, couldn't be recorded, and couldn't be stopped is kept,
+// rather than left running where nothing tracks it.
+func TestUnrecordedLaunchThatCantBeStoppedIsKept(t *testing.T) {
+	lib, _ := openLibrary(t)
+	runner := stubbornRunner{newFakeRunner()}
+	inst := &instance{runner: runner, cleanup: func() {}, stderr: newTailLines(1)}
+	// No such app, so the session can't be recorded.
+	err := lib.startSession(context.Background(), "dev.john.nowhere", inst)
+	if err == nil {
+		t.Fatal("a session for an app that doesn't exist was recorded")
+	}
+	if !errors.Is(err, proc.ErrStillRunning) || inst.runner == nil {
+		t.Errorf("startSession() = %v, runner %v; want the still-running app kept", err, inst.runner)
+	}
+	runner.end()
 }

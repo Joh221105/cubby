@@ -27,6 +27,9 @@ type ImportResult struct {
 	// Unchanged is true when the same code was already installed, in which
 	// case nothing was added.
 	Unchanged bool `json:"unchanged"`
+	// SetupStarted is true when the import started the version's setup,
+	// which may already be over by the time this is returned.
+	SetupStarted bool `json:"setupStarted"`
 	// Diagnostics are the manifest's errors and warnings.
 	Diagnostics manifest.Diagnostics `json:"diagnostics"`
 }
@@ -97,6 +100,7 @@ func (lib *Library) importFrom(ctx context.Context, src string, m *manifest.Mani
 	}
 	result.App = &app
 	result.Unchanged = !created && !started
+	result.SetupStarted = started
 	lib.notify()
 	return result, nil
 }

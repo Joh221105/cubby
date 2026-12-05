@@ -3,6 +3,7 @@ package scaffold
 import (
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -74,8 +75,11 @@ func parsePython(rel string, src []byte) pyFile {
 		}
 	}
 	f.launches = pyLaunch.MatchString(code)
+	// Only a port a manifest can use: 1024 to 65535.
 	if m := pyPort.FindStringSubmatch(code); m != nil {
-		f.fixedPort = m[1]
+		if n, err := strconv.Atoi(m[1]); err == nil && n >= 1024 && n <= 65535 {
+			f.fixedPort = m[1]
+		}
 	}
 	return f
 }

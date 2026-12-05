@@ -96,9 +96,10 @@ func reportInstalled(cmd *cobra.Command, lib *library.Library, result library.Im
 	if _, err := fmt.Fprintf(out, "%s %s %s (%s)\n", verb, app.Name, version, app.ID); err != nil {
 		return err
 	}
-	// A setup just started can be at any stage, even done. One that's tried
-	// again shows as failed until it begins.
-	if app.Status == library.StatusInstalling || setupFailed(*app) || app.Incoming != nil || app.SetupLogPath != "" {
+	// A setup this started can be at any stage by now, even done; one that
+	// was already running shows as installing. A version with no setup step
+	// has nothing to wait for.
+	if result.SetupStarted || app.Status == library.StatusInstalling || app.Incoming != nil {
 		return waitForSetup(cmd, lib, app.ID)
 	}
 	return nil

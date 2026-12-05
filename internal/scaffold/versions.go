@@ -9,12 +9,29 @@ import (
 
 var (
 	requiresPython = regexp.MustCompile(`(?m)^[ \t]*requires-python[ \t]*=[ \t]*["']([^"'\n]*)["']`)
-	poetryPython   = regexp.MustCompile(`(?ms)^\[tool\.poetry\.dependencies\][^\[]*?^python[ \t]*=[ \t]*["']([^"'\n]*)["']`)
+	poetryTable    = regexp.MustCompile(`(?m)^\[tool\.poetry\.dependencies\][ \t]*$`)
+	tableHeader    = regexp.MustCompile(`(?m)^\[`)
+	poetryPython   = regexp.MustCompile(`(?m)^python[ \t]*=[ \t]*["']([^"'\n]*)["']`)
 	pythonClause   = regexp.MustCompile(`(>=|<=|==|~=|\^|~|>|<|!=)?[ \t]*v?3(?:\.(\d{1,2}))?`)
 	exactPython    = regexp.MustCompile(`^(?:c?python-)?(3\.\d{1,2})(?:\.\d+)?\s*$`)
 	exactNode      = regexp.MustCompile(`^v?([1-9]\d?)(?:\.\d+){0,2}\s*$`)
 	toolVersions   = regexp.MustCompile(`(?m)^(python|nodejs)[ \t]+(?:(3\.\d{1,2})|(\d{2}))`)
 )
+
+// poetryDependencies is the [tool.poetry.dependencies] table of a
+// pyproject.toml: from its header to the next table's. Brackets inside it,
+// such as extras = ["a"], don't end it; only a line starting with [ does.
+func poetryDependencies(text string) string {
+	start := poetryTable.FindStringIndex(text)
+	if start == nil {
+		return ""
+	}
+	rest := text[start[1]:]
+	if end := tableHeader.FindStringIndex(rest); end != nil {
+		rest = rest[:end[0]]
+	}
+	return rest
+}
 
 // pythonVersion is the Python version the project in req's folder asks for,
 // and whether that's more than a default.
@@ -41,8 +58,8 @@ func (p *project) pythonVersion(req string) (string, bool) {
 	if p.rules.has(RulePythonVersion) {
 		for _, d := range []string{dir, "."} {
 			text := pyCode(string(p.read(path.Join(d, "pyproject.toml"))))
-			for _, pattern := range []*regexp.Regexp{requiresPython, poetryPython} {
-				if m := pattern.FindStringSubmatch(text); m != nil {
+			for _, m := range [][]string{requiresPython.FindStringSubmatch(text), poetryPython.FindStringSubmatch(poetryDependencies(text))} {
+				if m != nil {
 					if v, ok := pickPython(m[1]); ok {
 						return v, true
 					}

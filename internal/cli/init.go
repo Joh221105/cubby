@@ -45,12 +45,17 @@ an existing cubby.toml. Review the file, then run ` + "`cubby validate`" + `.`,
 			}
 
 			target := filepath.Join(abs, manifest.FileName)
-			if _, err := os.Stat(target); err == nil {
+			// O_EXCL refuses anything already there, a link included, even
+			// one to nowhere, rather than writing through it out of the folder.
+			f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+			if errors.Is(err, fs.ErrExist) {
 				return fmt.Errorf("%s already exists; edit it, or delete it to start over", target)
-			} else if !errors.Is(err, fs.ErrNotExist) {
+			}
+			if err != nil {
 				return err
 			}
-			if err := os.WriteFile(target, scaffold.Render(draft), 0o644); err != nil {
+			_, err = f.Write(scaffold.Render(draft))
+			if err = errors.Join(err, f.Close()); err != nil {
 				return err
 			}
 			return writeInitSummary(out, dir, target, draft)

@@ -41,7 +41,7 @@ func (p *project) pythonFiles() []pyFile {
 		if len(p.py) == maxPyFiles {
 			break
 		}
-		p.py = append(p.py, parsePython(f, p.read(f)))
+		p.py = append(p.py, parsePython(f, p.readSource(f)))
 	}
 	return p.py
 }

@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,5 +58,24 @@ func TestInitWritesAValidManifestOnce(t *testing.T) {
 	}
 	if code, _, stderr := run(t, "init", dir); code != 1 || !strings.Contains(stderr, "already exists") {
 		t.Errorf("second init: exit %d, stderr %q; want a refusal to overwrite", code, stderr)
+	}
+}
+
+// A cubby.toml that's a link, even to nowhere, isn't written through: the
+// draft would land wherever the project's author pointed it.
+func TestInitDoesntWriteThroughALink(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<h1>hi</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	escape := filepath.Join(outside, "planted.toml")
+	if err := os.Symlink(escape, filepath.Join(dir, "cubby.toml")); err != nil {
+		t.Skipf("can't make links here: %v", err)
+	}
+	if code, _, stderr := run(t, "init", dir); code != 1 || !strings.Contains(stderr, "already exists") {
+		t.Errorf("init: exit %d, stderr %q; want a refusal", code, stderr)
+	}
+	if _, err := os.Lstat(escape); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("init wrote through the link to %s", escape)
 	}
 }

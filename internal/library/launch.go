@@ -171,7 +171,7 @@ func (lib *Library) Launch(ctx context.Context, id string) (Launched, error) {
 			inst.failed = true
 		}
 		lib.mu.Unlock()
-		return Launched{}, errors.Join(fmt.Errorf("launching %s: %w", id, err), inst.Stop())
+		return Launched{}, errors.Join(fmt.Errorf("launching %s: %w", id, err), lib.gaveUpIf(inst, inst.Stop()))
 	}
 	lib.mu.Lock()
 	inst.starting = false
@@ -201,8 +201,17 @@ func (lib *Library) start(ctx context.Context, id string) (*instance, Launched, 
 	}
 
 	lib.mu.Lock()
-	if err == nil {
-		inst.starting = inst.readyURL != ""
+	// An app that started but couldn't be recorded, and then couldn't be
+	// stopped either, is kept and watched: it's running, so it shows as
+	// running, rather than going on unseen until the next start finds it.
+	// Only once stopping it was tried and gave up: an app that's merely not
+	// stopped yet, such as one whose Stop is waiting for this, isn't kept.
+	stillRunning := errors.Is(err, proc.ErrStillRunning) && inst.alive()
+	if err == nil || stillRunning {
+		inst.starting = err == nil && inst.readyURL != ""
+		if stillRunning {
+			inst.stopping = false
+		}
 		lib.watchers.Add(1) // before anyone waiting for prepared can stop it
 	} else {
 		if inst.stopping {
@@ -212,6 +221,9 @@ func (lib *Library) start(ctx context.Context, id string) (*instance, Launched, 
 	}
 	close(inst.prepared)
 	lib.mu.Unlock()
+	if stillRunning {
+		go lib.watch(id, inst)
+	}
 	if err != nil {
 		lib.notify()
 		return nil, Launched{}, err
@@ -318,9 +330,12 @@ func (lib *Library) startSession(ctx context.Context, id string, inst *instance)
 		ProcessStartedAt: inst.processStarted, LogPath: inst.logPath,
 	})
 	if err != nil {
-		err = errors.Join(err, inst.runner.Stop())
-		inst.cleanup()
-		inst.runner = nil
+		stopErr := inst.runner.Stop()
+		err = errors.Join(err, stopErr)
+		if !errors.Is(stopErr, proc.ErrStillRunning) {
+			inst.cleanup()
+			inst.runner = nil
+		} // else start keeps watching it, since it's still running
 	}
 	return err
 }
@@ -508,7 +523,21 @@ func (lib *Library) Stop(id string) error {
 		return nil
 	}
 	lib.notify() // shows Stopping while the app gets its grace period
-	return inst.Stop()
+	return lib.gaveUpIf(inst, inst.Stop())
+}
+
+// gaveUpIf takes back Stopping and Starting from an app that stopErr says
+// couldn't be stopped: it's still running, so it shows as running, and Stop
+// can be tried again. It returns stopErr.
+func (lib *Library) gaveUpIf(inst *instance, stopErr error) error {
+	if !errors.Is(stopErr, proc.ErrStillRunning) || !inst.alive() {
+		return stopErr
+	}
+	lib.mu.Lock()
+	inst.stopping, inst.starting, inst.failed = false, false, false
+	lib.mu.Unlock()
+	lib.notify()
+	return stopErr
 }
 
 // executable resolves a native app's run path to the file to start. For a

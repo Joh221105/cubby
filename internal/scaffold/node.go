@@ -172,7 +172,7 @@ func (p *project) nodeEntry(dir string, pkg packageJSON) string {
 	if !pkg.hasAny(jsServers) {
 		return ""
 	}
-	if main := path.Join(dir, pkg.Main); pkg.Main != "" && jsSource.MatchString(main) && p.set[main] && safePath(main) && jsListens.Match(p.read(main)) {
+	if main := path.Join(dir, pkg.Main); pkg.Main != "" && jsSource.MatchString(main) && p.set[main] && safePath(main) && jsListens.Match(p.readSource(main)) {
 		return main
 	}
 	var pool []string
@@ -184,7 +184,7 @@ func (p *project) nodeEntry(dir string, pkg packageJSON) string {
 		if seen++; seen > maxJSFiles {
 			break
 		}
-		if safePath(f) && jsListens.Match(p.read(f)) {
+		if safePath(f) && jsListens.Match(p.readSource(f)) {
 			pool = append(pool, f)
 		}
 	}
