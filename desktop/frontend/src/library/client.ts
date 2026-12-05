@@ -202,9 +202,25 @@ const desktopClient: LibraryClient = {
   showFile: (path) => LibraryService.ShowFile(path),
 
   onOpen(listener) {
+    // One drain at a time, so requests reach the listener in the order Go
+    // queued them; an event during a drain asks for one more pass.
+    let draining = false;
+    let again = false;
     const takeAll = async () => {
-      for (let r = await LibraryService.TakeOpenRequest(); r; r = await LibraryService.TakeOpenRequest()) {
-        listener(openFromGo(r));
+      if (draining) {
+        again = true;
+        return;
+      }
+      draining = true;
+      try {
+        do {
+          again = false;
+          for (let r = await LibraryService.TakeOpenRequest(); r; r = await LibraryService.TakeOpenRequest()) {
+            listener(openFromGo(r));
+          }
+        } while (again);
+      } finally {
+        draining = false;
       }
     };
     const unsubscribe = Events.On("library:open", () => void takeAll());

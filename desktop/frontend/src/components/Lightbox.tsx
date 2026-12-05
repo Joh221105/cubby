@@ -1,10 +1,11 @@
 import { useRef, useState } from "react";
-import { useModal } from "../dialog";
+import { useModal, useSettled } from "../dialog";
 
 /** A screenshot at full size; arrow keys move between them, Escape closes. */
 export function Lightbox({ urls, start, onClose }: { urls: string[]; start: number; onClose: () => void }) {
   const dialog = useRef<HTMLDivElement>(null);
   const [index, setIndex] = useState(start);
+  const settled = useSettled(); // the second click of a double click that opened it doesn't close it
   useModal(dialog, {
     onClose,
     onKey: (event) => {
@@ -17,7 +18,7 @@ export function Lightbox({ urls, start, onClose }: { urls: string[]; start: numb
   });
 
   return (
-    <div ref={dialog} className="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot" tabIndex={-1} onClick={onClose}>
+    <div ref={dialog} className="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot" tabIndex={-1} onClick={settled ? onClose : undefined}>
       <img src={urls[index]} alt={`Screenshot ${index + 1} of ${urls.length}`} />
     </div>
   );

@@ -52,6 +52,8 @@ export function InstallDialog({
     start.kind === "ref" && !start.ref ? { kind: "enter" } : { kind: "fetching" },
   );
   const reviewId = useRef<string | null>(null);
+  // Set once the dialog is closed: a review that arrives later is discarded.
+  const closed = useRef(false);
 
   // request asks GitHub for a review and shows the answer. The caller sets
   // the "fetching" step first.
@@ -59,12 +61,18 @@ export function InstallDialog({
     (target: string) =>
       prepare(client, start, target).then(
         (outcome) => {
+          if (closed.current) {
+            if (outcome.kind === "review") {
+              void client.discard(outcome.review.id);
+            }
+            return;
+          }
           if (outcome.kind === "review") {
             reviewId.current = outcome.review.id;
           }
           setStep(outcome.kind === "failed" ? failure(start, outcome) : outcome);
         },
-        (err: unknown) => setStep(failure(start, { message: errorMessage(err), diagnostics: [], needsSignIn: false })),
+        (err: unknown) => !closed.current && setStep(failure(start, { message: errorMessage(err), diagnostics: [], needsSignIn: false })),
       ),
     [client, start],
   );
@@ -82,6 +90,7 @@ export function InstallDialog({
 
   // A review the user walks away from is deleted, download and all.
   const close = () => {
+    closed.current = true;
     if (reviewId.current) {
       void client.discard(reviewId.current);
     }
@@ -100,7 +109,7 @@ export function InstallDialog({
   const title = start.kind === "update" ? `Update ${start.name}` : `${update ? "Update" : "Install"} from ${from}`;
 
   return (
-    <Modal title={title} onClose={close}>
+    <Modal title={title} onClose={close} busy={step.kind === "installing"}>
       {step.kind === "enter" && (
         <form
           className="install__enter"

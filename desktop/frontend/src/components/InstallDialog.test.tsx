@@ -140,6 +140,43 @@ describe("the review", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
     expect(install).not.toHaveBeenCalled();
   });
+
+  it("stays up while it installs, whatever is pressed", async () => {
+    const { install, onClose } = await show(link);
+    install.mockImplementation(() => new Promise(() => {})); // still installing
+    await wait(MOMENT);
+    await click(button("Install"));
+    expect(text()).toContain("Installing");
+    await press("Escape");
+    await act(async () => {
+      document.querySelector(".modal__backdrop")?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("discards a review that arrives after it was closed", async () => {
+    let arrive: (outcome: { kind: "review"; review: Review }) => void = () => {};
+    const client = {
+      prepareGitHub: vi.fn(() => new Promise((resolve) => (arrive = resolve))),
+      discard: vi.fn(async () => undefined),
+      cancelSignIn: vi.fn(async () => undefined),
+    };
+    const onClose = vi.fn();
+    await render(
+      <InstallDialog
+        client={client as Partial<LibraryClient> as LibraryClient}
+        start={link}
+        onAccountChange={vi.fn()}
+        onDone={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+    await press("Escape"); // while it's still fetching
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(client.discard).not.toHaveBeenCalled();
+    await act(async () => arrive({ kind: "review", review }));
+    expect(client.discard.mock.calls).toEqual([["r1"]]);
+  });
 });
 
 describe("what isn't a review", () => {
