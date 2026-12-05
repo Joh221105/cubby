@@ -349,15 +349,29 @@ func (lib *Library) Apps(ctx context.Context) ([]App, error) {
 
 // App returns one app as the library shows it.
 func (lib *Library) App(ctx context.Context, id string) (App, error) {
-	a, err := lib.store.App(ctx, id)
-	if err != nil {
-		return App{}, err
+	// The app's row and its history are two reads. A setup that finishes
+	// between them makes its version current after the first and takes it
+	// out of the history before the second, which reads as the old version
+	// with nothing incoming. So read the row again, and start over if its
+	// current version moved; setups finishing back to back are rare enough
+	// that a few tries settle it.
+	for try := 0; ; try++ {
+		a, err := lib.store.App(ctx, id)
+		if err != nil {
+			return App{}, err
+		}
+		history, err := lib.history(ctx)
+		if err != nil {
+			return App{}, err
+		}
+		again, err := lib.store.App(ctx, id)
+		if err != nil {
+			return App{}, err
+		}
+		if again.Current.ID == a.Current.ID || try == 4 {
+			return lib.summarize(again, history), nil
+		}
 	}
-	history, err := lib.history(ctx)
-	if err != nil {
-		return App{}, err
-	}
-	return lib.summarize(a, history), nil
 }
 
 // launchHistory is what the library knows about every app beyond its own
