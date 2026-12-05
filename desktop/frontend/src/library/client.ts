@@ -1,5 +1,5 @@
 import { Browser, Clipboard, Events } from "@wailsio/runtime";
-import { GitHubService, LibraryService } from "../../bindings/github.com/Joh221105/cubby/desktop";
+import { GitHubService, LibraryService, SelfUpdateService } from "../../bindings/github.com/Joh221105/cubby/desktop";
 import type * as goDesktop from "../../bindings/github.com/Joh221105/cubby/desktop/models";
 import type * as goLibrary from "../../bindings/github.com/Joh221105/cubby/internal/library/models";
 import type * as goManifest from "../../bindings/github.com/Joh221105/cubby/internal/manifest/models";
@@ -11,6 +11,8 @@ import type {
   CleanupOutcome,
   Diagnostic,
   GitHubAccount,
+  SelfUpdate,
+  SelfUpdateStatus,
   LastExit,
   Library,
   LibraryApp,
@@ -83,6 +85,13 @@ export interface LibraryClient {
   install(reviewId: string): Promise<AddAppOutcome>;
   discard(reviewId: string): Promise<void>;
   checkForUpdates(): Promise<void>;
+
+  /** This build's version, and a newer Cubby if one was found. */
+  selfUpdate(): Promise<SelfUpdateStatus>;
+  /** Downloads the newer Cubby, checks its signature, and restarts into it. */
+  installSelfUpdate(): Promise<void>;
+  /** Calls listener when a newer Cubby is found. */
+  onSelfUpdate(listener: (update: SelfUpdate) => void): () => void;
 
   // .cubby files
   /** Asks for a .cubby file; "" if the user canceled. */
@@ -186,6 +195,13 @@ const desktopClient: LibraryClient = {
   install: async (reviewId) => outcomeFromGo(await LibraryService.Install(reviewId)),
   discard: (reviewId) => LibraryService.Discard(reviewId),
   checkForUpdates: () => GitHubService.CheckForUpdates(),
+
+  selfUpdate: async () => {
+    const status = await SelfUpdateService.Status();
+    return { enabled: status.enabled, version: status.version, available: status.available ?? null };
+  },
+  installSelfUpdate: () => SelfUpdateService.Install(),
+  onSelfUpdate: (listener) => Events.On("cubby:update", (event) => listener(event.data)),
 
   chooseAppFile: () => LibraryService.ChooseAppFile(),
   prepareFile: async (path) => reviewFromGo(await LibraryService.PrepareFile(path)),

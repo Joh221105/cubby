@@ -7,10 +7,11 @@ import { InstallDialog, type InstallStart } from "./components/InstallDialog";
 import { Modal } from "./components/Modal";
 import { Lightbox } from "./components/Lightbox";
 import { NoticeBanner, type Notice } from "./components/NoticeBanner";
+import { SelfUpdateDialog } from "./components/SelfUpdateDialog";
 import { Sidebar } from "./components/Sidebar";
 import { SignInPanel } from "./components/SignInPanel";
 import { UninstallDialog } from "./components/UninstallDialog";
-import type { AddAppOutcome, GitHubAccount, LibraryApp, Uninstalled } from "./library/types";
+import type { AddAppOutcome, GitHubAccount, LibraryApp, SelfUpdateStatus, Uninstalled } from "./library/types";
 import { errorMessage, useLibrary, type LoadState } from "./library/useLibrary";
 import { addedMessage, plural, sidebarGroups, uninstalledMessage, uninstallWarning, usedMessage } from "./library/view";
 import { useNow } from "./useNow";
@@ -31,8 +32,10 @@ export default function App() {
   const [signingIn, setSigningIn] = useState(false);
   const [uninstalling, setUninstalling] = useState<LibraryApp | null>(null);
   const [freeingSpace, setFreeingSpace] = useState(false);
+  const [selfUpdate, setSelfUpdate] = useState<SelfUpdateStatus | null>(null);
+  const [updatingSelf, setUpdatingSelf] = useState(false);
   const [viewing, setViewing] = useState<{ urls: string[]; index: number } | null>(null);
-  const otherDialog = Boolean(uninstalling ?? viewing) || signingIn || freeingSpace || paletteOpen;
+  const otherDialog = Boolean(uninstalling ?? viewing) || signingIn || freeingSpace || updatingSelf || paletteOpen;
   const install = otherDialog ? undefined : installs[0];
   const dialogOpen = otherDialog || Boolean(install);
   const now = useNow();
@@ -90,6 +93,14 @@ export default function App() {
 
   useEffect(() => {
     void client?.account().then(setAccount).catch(() => undefined); // the sidebar just won't show the account
+  }, [client]);
+
+  // A newer Cubby, found at startup or by a later check.
+  useEffect(() => {
+    void client?.selfUpdate().then(setSelfUpdate).catch(() => undefined); // there's just no update offer
+    return client?.onSelfUpdate((available) =>
+      setSelfUpdate((status) => ({ enabled: true, version: status?.version ?? "", available })),
+    );
   }, [client]);
 
   const queueInstall = useCallback((start: InstallStart) => {
@@ -232,6 +243,11 @@ export default function App() {
               Free up space…
             </button>
           )}
+          {selfUpdate?.available && (
+            <button type="button" className="statusbar__button statusbar__update" onClick={() => setUpdatingSelf(true)}>
+              Update to Cubby {selfUpdate.available.version}…
+            </button>
+          )}
           <span className="statusbar__hint">
             <kbd>⌘K</kbd> find an app
           </span>
@@ -277,6 +293,19 @@ export default function App() {
       )}
 
       {client && freeingSpace && <FreeUpSpaceDialog client={client} onClose={() => setFreeingSpace(false)} />}
+
+      {client && updatingSelf && selfUpdate?.available && (
+        <SelfUpdateDialog
+          update={selfUpdate.available}
+          current={selfUpdate.version}
+          running={apps.filter((app) => app.status === "running").length}
+          install={client.installSelfUpdate}
+          onWhatsNew={() =>
+            void client.openExternal(`https://github.com/Joh221105/cubby/releases/tag/v${selfUpdate.available?.version ?? ""}`)
+          }
+          onClose={() => setUpdatingSelf(false)}
+        />
+      )}
 
       {paletteOpen && (
         <CommandPalette

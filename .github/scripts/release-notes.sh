@@ -14,10 +14,13 @@ cat <<NOTES
 | \`Cubby-$version-windows-amd64-installer.exe\` | Windows 10 or newer, 64-bit Intel/AMD |
 | \`cubby-cli-$version-macos-universal.tar.gz\` | The \`cubby\` command on macOS |
 | \`cubby-cli-$version-windows-amd64.zip\` | The \`cubby\` command on Windows |
+| \`Cubby-$version-*-update.zip\` and \`.sig\` | Used by Cubby to update itself; you don't need to download them |
 
 ## These builds are unsigned
 
 Cubby has no Apple Developer ID or Windows code-signing certificate. The macOS app is only ad-hoc signed and isn't notarized, and the Windows installer has no signature. macOS and Windows will warn about an unverified publisher, and they're right: neither can tell you who made these files. Check a download before deciding whether to trust it.
+
+Updates from inside Cubby are different: each update archive is signed with Cubby's own update key, and an installed Cubby refuses an update whose signature doesn't match the key it was built with.
 
 ## Checking a download
 

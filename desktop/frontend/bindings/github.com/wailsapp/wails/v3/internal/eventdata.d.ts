@@ -12,6 +12,7 @@ import type * as main$0 from "../../../../Joh221105/cubby/desktop/models.js";
 declare module "@wailsio/runtime" {
     namespace Events {
         interface CustomEvents {
+            "cubby:update": main$0.SelfUpdate;
             "library:imported": main$0.AddAppResult;
             "library:open": main$0.OpenRequest;
         }

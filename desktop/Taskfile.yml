@@ -8,6 +8,9 @@ vars:
   # Target OS for build/package/run. Defaults to the host OS; override with
   # `wails3 build GOOS=...` to cross-compile.
   GOOS: '{{.GOOS | default OS}}'
+  # The release this build is (1.2.3), set by the release workflow. Builds
+  # without one never update themselves (D-051).
+  CUBBY_VERSION_STAMP: '{{.CUBBY_VERSION | default ""}}'
 
 includes:
   common: ./build/Taskfile.yml

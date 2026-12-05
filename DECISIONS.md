@@ -58,6 +58,7 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 | D-048 | Links, opened files, and dropped files all become one "open" request for the review | Proposed | 2026-11-07 |
 | D-049 | App windows show the app's own icon in the Dock and taskbar | Accepted | 2026-11-07 |
 | D-050 | Keep the name "Cubby" for the public release | Accepted | 2026-12-04 |
+| D-051 | Cubby updates itself from signed GitHub Releases; Windows installs per user | Proposed | 2026-12-04 |
 
 ## Template
 
@@ -576,3 +577,13 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 - **John's reasons:** Went with the recommendation to keep it.
 - **Drafted by Claude, confirm:** None of the other products is a launcher or developer tool, so confusion is unlikely, and a rename would cost a day and touch the manifest contract. This is a web search, not a legal clearance.
 - **Revisit if:** Cubby starts charging, or a launcher or developer tool named Cubby appears.
+
+## D-051: Cubby updates itself from signed GitHub Releases; Windows installs per user
+
+- **Status:** Proposed · 2026-12-04
+- **Context:** M6 calls for self-update through the Wails v3 updater. Cubby's builds are unsigned, so the updater's download has to be trusted some other way. Also, Cubby restarting stops running apps, and the Windows installer put Cubby in Program Files, where it can't replace its own executable without an admin prompt.
+- **Options considered:** Checksums only (`SHA256SUMS` from the same release); a pinned Ed25519 key that signs each update archive; waiting for Apple and Windows code-signing certificates.
+- **Decision:** Release builds carry their version (`-X main.version`) and check GitHub Releases at startup and every 6 hours. Each release ships a `-update.zip` per platform (Cubby.app, or Cubby.exe) and a `.sig` file: Ed25519 over the archive's SHA-256, made in CI from the `CUBBY_UPDATE_SIGNING_KEY` secret. Cubby pins the public key (`internal/updatesig`) and refuses unsigned updates. An update shows in the status bar, and its dialog says which running apps will stop before it restarts. Local builds have no version and never update. The Windows installer now installs per user, in `%LOCALAPPDATA%\Programs\Cubby`.
+- **John's reasons:** Asked to go ahead with releases and self-update as the next step toward public use.
+- **Drafted by Claude, confirm:** A checksum from the same release only catches corruption. Someone who can change the release can change both files. A pinned key means a compromised release page can't push code to every installed Cubby. The private key also lives in John's macOS Keychain ("Cubby update signing key"); losing it means installed copies can't update, only reinstall. Per-user installs need no UAC prompt, the way VS Code's user installer works.
+- **Revisit if:** Cubby gets Apple and Windows signing certificates (then also verify the platform signature), or the key may have leaked (ship a release with a new key, which only reinstalls pick up).

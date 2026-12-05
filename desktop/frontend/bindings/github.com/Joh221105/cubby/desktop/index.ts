@@ -3,9 +3,11 @@
 
 import * as GitHubService from "./githubservice.js";
 import * as LibraryService from "./libraryservice.js";
+import * as SelfUpdateService from "./selfupdateservice.js";
 export {
     GitHubService,
-    LibraryService
+    LibraryService,
+    SelfUpdateService
 };
 
 export type {
@@ -15,6 +17,8 @@ export type {
     ExportResult,
     OpenRequest,
     ReviewResult,
+    SelfUpdate,
+    SelfUpdateStatus,
     SignInCode,
     Status,
     UninstallResult

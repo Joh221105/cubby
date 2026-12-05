@@ -1939,6 +1939,24 @@ kbd {
   margin-left: 0;
 }
 
+/* A newer Cubby: in the accent color, after Free up space when both show. */
+.statusbar__update {
+  color: var(--accent);
+}
+
+.statusbar__button + .statusbar__update {
+  margin-left: 16px;
+}
+
+.self-update__running {
+  color: var(--muted);
+}
+
+/* "What's new" sits on the left of the dialog's buttons. */
+.modal__actions .self-update__notes {
+  margin: 0 auto 0 0;
+}
+
 .cleanup__skipped {
   color: var(--muted);
 }

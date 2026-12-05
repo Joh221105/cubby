@@ -1,0 +1,70 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { describe, expect, it, vi } from "vitest";
+import { button, click, press, render, text } from "../test/dom";
+import { SelfUpdateDialog } from "./SelfUpdateDialog";
+
+async function show(running: number, install: () => Promise<void>) {
+  const onClose = vi.fn();
+  const onWhatsNew = vi.fn();
+  await render(
+    <SelfUpdateDialog
+      update={{ version: "0.2.0", notes: "" }}
+      current="0.1.0"
+      running={running}
+      install={install}
+      onWhatsNew={onWhatsNew}
+      onClose={onClose}
+    />,
+  );
+  return { onClose, onWhatsNew };
+}
+
+describe("updating Cubby", () => {
+  it("says which versions, and restarts when nothing is running", async () => {
+    const install = vi.fn(() => new Promise<void>(() => {})); // Cubby quits before it settles
+    await show(0, install);
+    expect(text()).toContain("Update Cubby to 0.2.0");
+    expect(text()).toContain("You have Cubby 0.1.0");
+    expect(text()).not.toContain("will stop");
+    await click(button("Restart and update"));
+    expect(install).toHaveBeenCalledTimes(1);
+  });
+
+  it("says running apps will stop before it stops them", async () => {
+    const install = vi.fn(() => new Promise<void>(() => {}));
+    await show(2, install);
+    expect(text()).toContain("2 running apps will stop. Their data is kept.");
+    await click(button("Stop apps and update"));
+    expect(install).toHaveBeenCalledTimes(1);
+  });
+
+  it("can't be closed or started twice while it updates", async () => {
+    const install = vi.fn(() => new Promise<void>(() => {}));
+    const { onClose } = await show(0, install);
+    await click(button("Restart and update"));
+    expect(button("Updating…").disabled).toBe(true);
+    expect(button("Later").disabled).toBe(true);
+    await press("Escape");
+    expect(onClose).not.toHaveBeenCalled();
+    await click(button("Updating…"));
+    expect(install).toHaveBeenCalledTimes(1);
+  });
+
+  it("says why an update failed, and can be tried again", async () => {
+    let fail: (err: Error) => void = () => {};
+    const install = vi.fn(() => new Promise<void>((_, reject) => (fail = reject)));
+    await show(0, install);
+    await click(button("Restart and update"));
+    await act(async () => fail(new Error("the signature doesn't match")));
+    expect(text()).toContain("The signature doesn't match");
+    await click(button("Restart and update"));
+    expect(install).toHaveBeenCalledTimes(2);
+  });
+
+  it("links to what's new", async () => {
+    const { onWhatsNew } = await show(0, () => new Promise<void>(() => {}));
+    await click(button("What's new"));
+    expect(onWhatsNew).toHaveBeenCalledTimes(1);
+  });
+});

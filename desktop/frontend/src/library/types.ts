@@ -186,6 +186,20 @@ export type ReviewOutcome =
   | { kind: "failed"; message: string; diagnostics: Diagnostic[]; needsSignIn: boolean }
   | { kind: "up-to-date" };
 
+/** A newer release of Cubby itself. */
+export interface SelfUpdate {
+  version: string;
+  notes: string;
+}
+
+/** This build of Cubby, and any newer release found so far. */
+export interface SelfUpdateStatus {
+  /** False in builds without a version, such as local builds, which never update. */
+  enabled: boolean;
+  version: string;
+  available: SelfUpdate | null;
+}
+
 export interface GitHubAccount {
   /** False in builds without GitHub sign-in; public apps still install. */
   available: boolean;

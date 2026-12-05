@@ -36,10 +36,12 @@ These are the boundaries where a bug is a vulnerability worth reporting:
 | App windows | An app's page runs in a separate process that exposes none of Cubby's services | [`desktop/viewer.go`](desktop/viewer.go) |
 | GitHub sign-in | The token is kept in the macOS Keychain or Windows Credential Manager, never in Cubby's database | [`internal/github/session.go`](internal/github/session.go) |
 | Toolchain downloads | Node and uv archives must match their published SHA-256 | [`internal/toolchain/download.go`](internal/toolchain/download.go) |
+| Updating Cubby | An installed Cubby only installs an update signed with the Ed25519 key it was built with; an unsigned update, or one signed with another key, is refused | [`desktop/selfupdate.go`](desktop/selfupdate.go), [`internal/updatesig`](internal/updatesig) |
 
 ## Known limits
 
 - The toolchain checksums come from the same servers as the downloads, so they catch corruption, not a compromised server.
 - Apps inherit the environment Cubby was started with. If you set `CUBBY_GITHUB_TOKEN`, or keep other secrets in your environment, apps can read them.
 - A signed-in user's keychain entry is readable by programs running as that user, as the OS allows. An installed app is such a program.
-- Release builds are unsigned: macOS builds are only ad-hoc signed and not notarized, and Windows builds have no signature.
+- Release builds are unsigned: macOS builds are only ad-hoc signed and not notarized, and Windows builds have no signature. The first download is only as trustworthy as GitHub; updates after it are checked against Cubby's own update key.
+- Whoever holds the update signing key (the `CUBBY_UPDATE_SIGNING_KEY` secret) can ship an update every installed Cubby accepts.

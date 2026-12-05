@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"embed"
+	"fmt"
 	"log"
 	"os"
 
@@ -23,6 +24,11 @@ var assets embed.FS
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == viewerFlag {
 		runViewer(os.Args[2:])
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		// The release workflow checks the version self-update compares.
+		fmt.Println(version)
 		return
 	}
 
@@ -43,6 +49,7 @@ func main() {
 	}
 	app.RegisterService(application.NewServiceWithOptions(library, application.ServiceOptions{Route: appFilesRoute}))
 	app.RegisterService(application.NewService(&GitHubService{library: library}))
+	app.RegisterService(application.NewService(&SelfUpdateService{library: library}))
 
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:          "Cubby",

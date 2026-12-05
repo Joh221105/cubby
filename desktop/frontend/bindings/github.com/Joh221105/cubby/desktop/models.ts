@@ -86,6 +86,26 @@ export interface ReviewResult {
 }
 
 /**
+ * SelfUpdate is a newer release of Cubby, as the UI shows it.
+ */
+export interface SelfUpdate {
+    "version": string;
+    "notes": string;
+}
+
+/**
+ * SelfUpdateStatus is what the UI needs to offer an update.
+ */
+export interface SelfUpdateStatus {
+    /**
+     * Enabled is false in builds without a version, which never update.
+     */
+    "enabled": boolean;
+    "version": string;
+    "available": SelfUpdate | null;
+}
+
+/**
  * SignInCode is what the user enters on GitHub to sign in.
  */
 export interface SignInCode {

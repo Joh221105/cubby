@@ -439,7 +439,7 @@ Done when the interactive textbook, in a private repo, installs on a second mach
 - [x] Update from source or GitHub, version history, one-click rollback
 - [x] `.cubby` export, and open-file import with updates matched by app id
 - [x] Uninstall and Free up space
-- [ ] Cubby self-update through the Wails v3 updater
+- [x] Cubby self-update through the Wails v3 updater, with signed update archives (D-051)
 - [ ] Demo video and write-up
 
 Done when a deliberately broken update rolls back in one click with `CUBBY_DATA_DIR` intact, the write-up is published, and a friend has installed the textbook privately both ways: from a private repo and from a .cubby file exported on the other OS. This is Gate 2.

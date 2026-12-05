@@ -4,7 +4,7 @@ A desktop launcher for macOS and Windows that turns scattered personal projects 
 
 It is written in Go, with a React and TypeScript UI in a [Wails v3](https://github.com/wailsapp/wails) window, and a CLI over the same core.
 
-**Where it stands:** importing, managed runtimes, process supervision, the library UI, GitHub installs with sign-in for private repositories, rollback, `.cubby` sharing, uninstall, and Free up space are built (milestones M0 to M5, and most of M6). Self-update and signed builds are not. [Limitations](#limitations) lists the rest. [`Cubby.md`](Cubby.md) is the spec and roadmap, and [`DECISIONS.md`](DECISIONS.md) records why things are built the way they are.
+**Where it stands:** importing, managed runtimes, process supervision, the library UI, GitHub installs with sign-in for private repositories, rollback, `.cubby` sharing, uninstall, Free up space, and signed self-updates are built (milestones M0 to M6, apart from the demo and write-up). Signed installers are not. [Limitations](#limitations) lists the rest. [`Cubby.md`](Cubby.md) is the spec and roadmap, and [`DECISIONS.md`](DECISIONS.md) records why things are built the way they are.
 
 ## Why it exists
 
@@ -84,7 +84,7 @@ Invalid: 1 error, 0 warnings
 - **`network` is declared, not enforced.** Cubby shows what an app says it uses.
 - **`.cubby` files are unsigned.** Hashes catch damage and inconsistent edits, but say nothing about who made the file.
 - **Adding a local folder isn't reviewed.** Its setup starts straight away.
-- **Cubby's own builds are unsigned**, so macOS and Windows warn about them, and it can't update itself.
+- **Cubby's own builds are unsigned**, so macOS and Windows warn about them the first time. Updates after that come from inside Cubby and are checked against its own update key.
 - **Rollback doesn't roll back data.** All versions of an app share one data folder.
 - **A macOS app that moves to a new process group or session escapes Stop.** On Windows, console programs are ended without a chance to clean up.
 - **`cli` apps validate but can't be added**, because Cubby doesn't open a terminal for them.
@@ -186,4 +186,4 @@ GitHub sign-in uses the Cubby GitHub App ("Cubby Launcher"), whose public client
 
 To click through the real app, with its Go side, in a browser (useful for automated UI checks), build it in Wails server mode: `go build -tags server,production -o /tmp/cubby-server ./desktop` after `npm run build`, then open http://localhost:8080. Native dialogs, like Add app's folder picker, need the desktop build.
 
-[CI](.github/workflows/ci.yml) tests and builds on macOS and Windows, scans dependencies for known vulnerabilities, runs any fuzz targets briefly, and reports Go coverage. Pushing a `v*` tag runs the [release workflow](.github/workflows/release.yml), which builds unsigned installers and the CLI and leaves a draft release for a person to publish; started by hand, it is a dry run that only uploads the files.
+[CI](.github/workflows/ci.yml) tests and builds on macOS and Windows, scans dependencies for known vulnerabilities, runs any fuzz targets briefly, and reports Go coverage. Pushing a `v*` tag runs the [release workflow](.github/workflows/release.yml), which builds unsigned installers, the CLI, and the update archives an installed Cubby downloads, signs the update archives with the `CUBBY_UPDATE_SIGNING_KEY` secret, and leaves a draft release for a person to publish; started by hand, it is a dry run that only uploads the files. Release builds check GitHub Releases at startup and every 6 hours and offer an update in the status bar; local builds never update themselves (D-051).
