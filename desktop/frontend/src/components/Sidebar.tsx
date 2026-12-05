@@ -183,8 +183,16 @@ function RowState({ app }: { app: LibraryApp }) {
   const running = app.status === "running";
   return (
     <>
-      {running && <span className="row__state">Running</span>}
-      {badge && !running && <span className={`row__state row__state--${badge.kind}`}>{badge.label}</span>}
+      {running && (
+        <span className="row__state" title="Running">
+          Running
+        </span>
+      )}
+      {badge && !running && (
+        <span className={`row__state row__state--${badge.kind}`} title={badge.label}>
+          {badge.label}
+        </span>
+      )}
       {badge && running && incoming.status === "setup-failed" && (
         <span className="row__update row__update--failed" role="img" title={badge.label} aria-label={badge.label} />
       )}

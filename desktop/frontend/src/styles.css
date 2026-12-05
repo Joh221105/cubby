@@ -2804,3 +2804,218 @@ kbd {
 .page__notices:not(:empty) {
   margin-bottom: 20px;
 }
+
+/* ==========================================================================
+   Smaller windows. The app page adapts to the width it has (a container
+   query on .main), the sidebar to the window.
+   ========================================================================== */
+
+/* Other systems have a title bar of their own above the window's content. */
+:root:not([data-platform="mac"]) {
+  --titlebar-height: 12px;
+}
+
+/* On macOS the brand sits beside the window buttons, as in the mockup,
+   rather than in a row of its own below them. */
+:root[data-platform="mac"] .sidebar__top {
+  padding-top: 10px;
+}
+
+:root[data-platform="mac"] .sidebar__brand {
+  justify-content: flex-end;
+  min-height: 28px;
+  padding: 0 4px;
+}
+
+.sidebar__footer {
+  gap: 6px;
+  padding: 10px 12px;
+}
+
+.account {
+  margin-top: 0;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.account .link-button {
+  margin: 0;
+  font-size: 12px;
+}
+
+@media (max-width: 1000px) {
+  :root {
+    --sidebar-width: 216px;
+  }
+
+  .sidebar__top,
+  .sidebar__footer {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+}
+
+/* Short windows: the app list gets the room. */
+@media (max-height: 620px) {
+  .sidebar__top {
+    gap: 6px;
+    padding-bottom: 6px;
+  }
+
+  .sidebar__find,
+  .sidebar__home {
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .group__header {
+    padding-top: 8px;
+  }
+
+  .row {
+    padding-top: 3px;
+    padding-bottom: 3px;
+  }
+
+  .hero {
+    padding-bottom: 16px;
+  }
+
+  .actionbar {
+    margin-top: 16px;
+  }
+}
+
+.main {
+  container: main / inline-size;
+}
+
+@container main (max-width: 960px) {
+  .home,
+  .hero,
+  .page__content {
+    padding-left: 24px;
+    padding-right: 24px;
+  }
+
+  /* About takes the width; the side cards go below it, side by side. */
+  .page__body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .page__side {
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    align-items: start;
+  }
+}
+
+@container main (max-width: 680px) {
+  .home,
+  .hero,
+  .page__content {
+    padding-left: 18px;
+    padding-right: 18px;
+  }
+
+  .hero__identity {
+    gap: 12px;
+  }
+
+  .art--tile {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+  }
+
+  .art--tile .art__initials {
+    font-size: 18px;
+  }
+
+  .hero__name h1 {
+    font-size: 22px;
+  }
+
+  .hero__summary {
+    font-size: 13px;
+  }
+
+  /* Play, the status, and the other actions stay on one line. */
+  .actionbar {
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+
+  .actionbar__main {
+    flex-wrap: nowrap;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .actionbar__side {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .play--large {
+    padding: 0 18px;
+  }
+
+  .status-pill__played,
+  .status-pill__sep {
+    display: none;
+  }
+
+  .status-pill {
+    padding: 8px 12px;
+    white-space: nowrap;
+  }
+
+  /* Favorite and Share become icons; their names stay for screen readers. */
+  .chip-button__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .favorite,
+  .share__button {
+    width: 36px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .tabs {
+    margin-bottom: 16px;
+  }
+
+  .card,
+  .panel {
+    padding: 16px;
+  }
+
+  .shelf__row {
+    grid-auto-columns: minmax(200px, 1fr);
+  }
+
+  .grid {
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+    gap: 16px 12px;
+  }
+}
+
+/* A narrow sidebar keeps names whole: a row's state becomes a dot in its
+   color, with the words on hover and for screen readers. */
+@media (max-width: 1000px) {
+  .row__state {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    overflow: hidden;
+    border-radius: 50%;
+    background: currentColor;
+    font-size: 0;
+  }
+}

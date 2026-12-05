@@ -116,7 +116,7 @@ export function AppPage({
           <div className="actionbar__main">
             <PlayButton app={app} size="large" onPlay={actions.onPlay} />
             <div className="status-pill">
-              <span>
+              <span className="status-pill__played">
                 <span className="status-pill__label">Last played</span> {formatLastLaunched(app.lastLaunchedAt, now)}
               </span>
               <span className="status-pill__sep" aria-hidden="true">
@@ -136,12 +136,12 @@ export function AppPage({
               onClick={() => actions.onToggleFavorite(app)}
             >
               <StarIcon filled={app.favorite} />
-              {app.favorite ? "Favorited" : "Favorite"}
+              <span className="chip-button__label">{app.favorite ? "Favorited" : "Favorite"}</span>
             </button>
             <div className="share">
               <button type="button" className="chip-button share__button" aria-expanded={sharing} onClick={() => setSharing(!sharing)}>
                 <ShareIcon />
-                Share
+                <span className="chip-button__label">Share</span>
               </button>
               {sharing && <SharePanel app={app} actions={actions} onClose={() => setSharing(false)} />}
             </div>
