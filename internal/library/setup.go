@@ -18,16 +18,30 @@ func needsSetup(m *manifest.Manifest) bool {
 		len(m.Runtime.Tools) > 0 || m.Setup.Run != ""
 }
 
-// RetrySetup runs the app's setup again after it failed.
+// RetrySetup runs the app's setup again after it failed: its update's, if
+// it's being updated, or else its current version's.
 func (lib *Library) RetrySetup(ctx context.Context, id string) error {
+	if err := lib.writable(); err != nil {
+		return err
+	}
+	lib.changing.Lock()
+	defer lib.changing.Unlock()
 	a, err := lib.store.App(ctx, id)
 	if err != nil {
 		return err
 	}
-	if a.Current.SetupStatus != store.SetupFailed {
+	incoming, err := lib.store.IncomingVersions(ctx)
+	if err != nil {
+		return err
+	}
+	v := a.Current
+	if update, ok := incoming[id]; ok {
+		v = update
+	}
+	if v.SetupStatus != store.SetupFailed {
 		return fmt.Errorf("%s's setup hasn't failed", a.Name)
 	}
-	lib.startSetup(a.Current)
+	lib.startSetup(v)
 	return nil
 }
 
@@ -43,11 +57,12 @@ func (lib *Library) Logs(id string) string {
 }
 
 // startSetup runs v's setup in the background, unless it's already running.
-func (lib *Library) startSetup(v store.Version) {
+// It reports whether it started it. The caller holds changing.
+func (lib *Library) startSetup(v store.Version) bool {
 	lib.mu.Lock()
 	if lib.settingUp[v.ID] {
 		lib.mu.Unlock()
-		return
+		return false
 	}
 	lib.settingUp[v.ID] = true
 	lib.setups.Add(1)
@@ -55,19 +70,72 @@ func (lib *Library) startSetup(v store.Version) {
 
 	go func() {
 		defer lib.setups.Done()
-		status := store.SetupReady
-		if err := lib.setup(lib.bg, v); err != nil {
-			status = store.SetupFailed
-		}
+		setupErr := lib.setup(lib.bg, v)
 		// Not lib.bg: when Cubby is quitting, the failure should still be
 		// recorded. Close waits for this goroutine before closing the store.
-		_ = lib.store.SetSetupStatus(context.Background(), v.ID, status) // a lost update shows as failed on next start
+		_ = lib.finishSetup(context.Background(), v, setupErr) // a lost update shows as failed on next start
 
 		lib.mu.Lock()
 		delete(lib.settingUp, v.ID)
 		lib.mu.Unlock()
 		lib.notify()
 	}()
+	return true
+}
+
+// finishSetup records how v's setup ended. An update that's ready becomes
+// the app's current version; one that failed changes nothing, so the version
+// that worked stays.
+func (lib *Library) finishSetup(ctx context.Context, v store.Version, setupErr error) error {
+	status, name := store.SetupReady, ""
+	m := lib.installedManifest(v)
+	switch {
+	case setupErr != nil:
+		status = store.SetupFailed
+	case m == nil: // deleted while it was being set up
+		status = store.SetupFailed
+	default:
+		name = m.App.Name
+	}
+	promoted, err := lib.store.FinishSetup(ctx, v.ID, status, name)
+	if err != nil {
+		return err
+	}
+	if promoted {
+		// The last update check compared against the old version.
+		lib.mu.Lock()
+		delete(lib.updates, v.AppID)
+		lib.mu.Unlock()
+	}
+	if status == store.SetupFailed {
+		return lib.replaceFailed(ctx, v)
+	}
+	return nil
+}
+
+// replaceFailed moves an app off v, whose setup failed, if v is its current
+// version and an update is already on its way: the app has never worked, so
+// there's nothing to keep.
+func (lib *Library) replaceFailed(ctx context.Context, v store.Version) error {
+	lib.changing.Lock()
+	defer lib.changing.Unlock()
+	a, err := lib.store.App(ctx, v.AppID)
+	if err != nil || a.Current.ID != v.ID {
+		return err
+	}
+	incoming, err := lib.store.IncomingVersions(ctx)
+	if err != nil {
+		return err
+	}
+	update, ok := incoming[a.ID]
+	if !ok {
+		return nil
+	}
+	name := a.Name
+	if m := lib.installedManifest(update); m != nil {
+		name = m.App.Name
+	}
+	return lib.store.SetCurrent(ctx, a.ID, update.ID, name)
 }
 
 // setup prepares an installed version to run. Everything it does is

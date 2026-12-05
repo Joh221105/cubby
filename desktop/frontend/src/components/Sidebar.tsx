@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import type { GitHubAccount } from "../library/types";
-import type { SidebarGroup } from "../library/view";
+import { useKeyLayer } from "../dialog";
+import type { GitHubAccount, LibraryApp } from "../library/types";
+import { incomingBadges, type SidebarGroup } from "../library/view";
 import { AppArt } from "./AppArt";
 
 /** The left column: Home, then favorites and every app, then adding apps and the GitHub account. */
@@ -77,10 +78,7 @@ export function Sidebar({
                       >
                         <AppArt app={app} variant="icon" />
                         <span className="row__name">{app.name}</span>
-                        {app.status === "running" && <span className="row__state">Running</span>}
-                        {app.status !== "running" && app.update && (
-                          <span className="row__update" title="Update available" aria-label="Update available" />
-                        )}
+                        <RowState app={app} />
                       </button>
                     </li>
                   ))}
@@ -116,6 +114,25 @@ export function Sidebar({
   );
 }
 
+/** What's going on with an app, if anything. An update that failed shows even while the app runs. */
+function RowState({ app }: { app: LibraryApp }) {
+  const { incoming } = app;
+  const badge = incoming && incomingBadges[incoming.status];
+  const running = app.status === "running";
+  return (
+    <>
+      {running && <span className="row__state">Running</span>}
+      {badge && !running && <span className={`row__state row__state--${badge.kind}`}>{badge.label}</span>}
+      {badge && running && incoming.status === "setup-failed" && (
+        <span className="row__update row__update--failed" role="img" title={badge.label} aria-label={badge.label} />
+      )}
+      {!running && !badge && app.update && (
+        <span className="row__update" role="img" title="Update available" aria-label="Update available" />
+      )}
+    </>
+  );
+}
+
 /** "Add app", opening a menu: a folder on this computer, GitHub, or a .cubby file. */
 function AddMenu({
   onAddFolder,
@@ -133,17 +150,13 @@ function AddMenu({
     if (!open) {
       return;
     }
-    const close = (event: MouseEvent | KeyboardEvent) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !menu.current?.contains(event.target as Node)) {
+    const close = (event: MouseEvent) => {
+      if (!menu.current?.contains(event.target as Node)) {
         setOpen(false);
       }
     };
     window.addEventListener("mousedown", close);
-    window.addEventListener("keydown", close);
-    return () => {
-      window.removeEventListener("mousedown", close);
-      window.removeEventListener("keydown", close);
-    };
+    return () => window.removeEventListener("mousedown", close);
   }, [open]);
 
   const choose = (action: () => void) => {
@@ -155,6 +168,7 @@ function AddMenu({
     <div className="add-menu" ref={menu}>
       {open && (
         <div className="add-menu__list" role="menu">
+          <EscapeCloses onClose={() => setOpen(false)} />
           <button type="button" role="menuitem" onClick={() => choose(onAddFolder)}>
             From a folder…
             <span>An app on this computer</span>
@@ -174,6 +188,12 @@ function AddMenu({
       </button>
     </div>
   );
+}
+
+/** Closes the menu it's in with Escape, while it's open. */
+function EscapeCloses({ onClose }: { onClose: () => void }) {
+  useKeyLayer((event) => event.key === "Escape" && onClose());
+  return null;
 }
 
 function GitHubMark() {

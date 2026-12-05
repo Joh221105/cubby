@@ -10,6 +10,7 @@ package bundle
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Joh221105/cubby/internal/archive"
 	"github.com/Joh221105/cubby/internal/snapshot"
 )
 
@@ -29,10 +31,6 @@ const Ext = ".cubby"
 
 // Format is the version of the file layout this package writes and reads.
 const Format = 1
-
-// MaxSize caps the total size of a bundle's files once unpacked, so a small
-// file can't fill the disk.
-const MaxSize = 4 << 30
 
 const (
 	headerName = "cubby.json"
@@ -54,11 +52,19 @@ type Header struct {
 	Files []snapshot.File `json:"files"`
 }
 
-// Write writes a bundle of the files in dir that snap lists.
+// Write writes a bundle of the files in dir that h lists.
 func Write(w io.Writer, dir string, h Header) (err error) {
 	h.Format = Format
 	if h.Hash != snapshot.Digest(h.Files) {
 		return errors.New("the file list doesn't match its hash")
+	}
+	for _, f := range h.Files { // what Read would refuse
+		switch {
+		case strings.Contains(f.Path, `\`):
+			return fmt.Errorf(`%s can't be shared: its name has a backslash, which Windows takes for a folder; rename it`, f.Path)
+		case f.Kind == snapshot.KindLink && strings.Contains(f.Target, `\`):
+			return fmt.Errorf(`%s can't be shared: it links to %s, whose backslash Windows takes for a folder; rename that`, f.Path, f.Target)
+		}
 	}
 	zw := zip.NewWriter(w)
 	defer func() { err = errors.Join(err, zw.Close()) }()
@@ -124,26 +130,26 @@ func Read(path, dst string) (Header, error) {
 	if err != nil {
 		return Header{}, err
 	}
-	if err := os.Mkdir(dst, 0o755); err != nil {
-		return Header{}, err
-	}
-	var total int64
-	for _, f := range h.Files {
-		target := filepath.Join(dst, filepath.FromSlash(f.Path))
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return Header{}, err
-		}
-		if f.Kind == snapshot.KindLink {
-			if err := os.Symlink(filepath.FromSlash(f.Target), target); err != nil {
-				return Header{}, err
+	err = archive.Unpack(dst, archive.DefaultLimits, func(folder *archive.Folder) error {
+		for _, f := range h.Files {
+			if f.Kind == snapshot.KindLink {
+				if err := folder.Link(f.Path, f.Target); err != nil {
+					return err
+				}
+			} else if err := extract(entries[f.Path], folder, f); err != nil {
+				return err
 			}
-			continue
 		}
-		n, err := extract(entries[f.Path], target, f, MaxSize-total)
+		// Copying these files keeps their hash on Windows too, where the
+		// files alone don't say which are executable.
+		record, err := snapshot.EncodeIndex(snapshot.Snapshot{Hash: h.Hash, Files: h.Files})
 		if err != nil {
-			return Header{}, err
+			return err
 		}
-		total += n
+		return folder.File(snapshot.IndexPath, bytes.NewReader(record), 0o644)
+	})
+	if err != nil {
+		return Header{}, fmt.Errorf("unpacking this .cubby file: %w", err)
 	}
 	return h, nil
 }
@@ -207,15 +213,17 @@ func readHeader(zr *zip.Reader) (Header, map[string]*zip.File, error) {
 
 // checkPath refuses paths and links that would reach outside the app.
 func checkPath(f snapshot.File) error {
-	if f.Path == "" || !filepath.IsLocal(filepath.FromSlash(f.Path)) || path.Clean(f.Path) != f.Path ||
-		strings.HasPrefix(f.Path, ".cubby/") {
+	// A backslash is a separator on Windows, so the app would install
+	// differently there than its hash says.
+	if f.Path == "." || !filepath.IsLocal(filepath.FromSlash(f.Path)) || path.Clean(f.Path) != f.Path ||
+		strings.Contains(f.Path, `\`) || snapshot.Reserved(f.Path) {
 		return fmt.Errorf("%w: unsafe path %q", ErrNotABundle, f.Path)
 	}
 	switch f.Kind {
 	case snapshot.KindFile, snapshot.KindExec:
 		return nil
 	case snapshot.KindLink:
-		if !snapshot.InsideRoot(f.Path, f.Target) {
+		if !snapshot.InsideRoot(f.Path, f.Target) || strings.Contains(f.Target, `\`) {
 			return fmt.Errorf("%w: %s links outside the app", ErrNotABundle, f.Path)
 		}
 		return nil
@@ -223,11 +231,11 @@ func checkPath(f snapshot.File) error {
 	return fmt.Errorf("%w: %s has unknown kind %q", ErrNotABundle, f.Path, f.Kind)
 }
 
-// extract writes one file, checking its hash, and returns its size.
-func extract(e *zip.File, target string, f snapshot.File, room int64) (n int64, err error) {
+// extract writes one file into folder, checking its hash.
+func extract(e *zip.File, folder *archive.Folder, f snapshot.File) error {
 	rc, err := e.Open()
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer rc.Close() //nolint:errcheck // read-only
 
@@ -235,22 +243,12 @@ func extract(e *zip.File, target string, f snapshot.File, room int64) (n int64, 
 	if f.Kind == snapshot.KindExec {
 		perm = 0o755
 	}
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { err = errors.Join(err, out.Close()) }()
-
 	sum := sha256.New()
-	n, err = io.Copy(io.MultiWriter(out, sum), io.LimitReader(rc, room+1))
-	if err != nil {
-		return n, err
-	}
-	if n > room {
-		return n, fmt.Errorf("this .cubby file unpacks to more than %d GB", MaxSize>>30)
+	if err := folder.File(f.Path, io.TeeReader(rc, sum), perm); err != nil {
+		return err
 	}
 	if hex.EncodeToString(sum.Sum(nil)) != f.SHA256 {
-		return n, fmt.Errorf("%s in this .cubby file is damaged or was changed", f.Path)
+		return fmt.Errorf("%s is damaged or was changed", f.Path)
 	}
-	return n, nil
+	return nil
 }

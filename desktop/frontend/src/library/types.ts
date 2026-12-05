@@ -54,6 +54,40 @@ export interface LibraryApp {
   accessLost: boolean;
   /** The version installed before the current one, which a rollback returns to. */
   previous?: { id: number; version: string };
+  /**
+   * The version being set up to replace the current one, or whose setup
+   * failed. Until it's ready, everything else here describes the current
+   * version, which stays playable.
+   */
+  incoming?: { id: number; version: string; status: "installing" | "setup-failed" };
+}
+
+/** What an uninstall removed. */
+export interface Uninstalled {
+  name: string;
+  bytes: number;
+  /** Where its data still is; "" if it was deleted or there was none. */
+  dataDir: string;
+  /** Which of its files couldn't be removed yet; "" if all of them were. */
+  warning: string;
+}
+
+export type ReclaimableKind = "version" | "toolchain" | "log" | "leftover";
+
+/** What freeing up space would remove, or has removed. */
+export interface Cleanup {
+  /** Each has an ID for freeUpSpace, which means nothing else. */
+  items: { id: string; kind: ReclaimableKind; label: string; path: string; bytes: number }[];
+  bytes: number;
+}
+
+/** What freeing up space removed, and what it didn't. */
+export interface CleanupOutcome {
+  removed: Cleanup;
+  /** IDs of what's in use again, or already gone, since it was previewed. */
+  skipped: string[];
+  /** "" if everything was removed. */
+  error: string;
 }
 
 /** One installed version of an app. */

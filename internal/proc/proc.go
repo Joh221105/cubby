@@ -16,6 +16,15 @@ import (
 // killing its group.
 const DefaultGrace = 5 * time.Second
 
+// outputDelay is how long to keep reading a program's output once its group
+// is empty. A process that left the group, such as a daemon, could hold the
+// output open forever.
+const outputDelay = time.Second
+
+// emptyCheck is how often to check whether the group is empty, once the
+// program has exited and something still holds its output.
+const emptyCheck = 100 * time.Millisecond
+
 // errNoGracefulStop means the platform has no polite way to ask this group to
 // quit, so Stop kills it straight away.
 var errNoGracefulStop = errors.New("no graceful stop available")
@@ -23,15 +32,18 @@ var errNoGracefulStop = errors.New("no graceful stop available")
 // Group is a running program and the processes it started.
 type Group struct {
 	cmd     *exec.Cmd
-	started time.Time // the program's start time as the OS records it
+	out     *output
+	started time.Time     // the program's start time as the OS records it
+	killed  chan struct{} // closed once Stop has killed the group
 	done    chan struct{}
 	err     error // the program's exit error, set before done closes
 
 	// Grace is how long Stop waits after asking the program to quit.
 	Grace time.Duration
 
-	mu  sync.Mutex // guards sys, which wait and Stop both use
-	sys sysGroup
+	mu      sync.Mutex // guards sys, which wait and Stop both use
+	sys     sysGroup
+	killing sync.Once // closes killed
 }
 
 // Start starts cmd, which must not have been started, in a new group.
@@ -40,13 +52,21 @@ func Start(cmd *exec.Cmd) (*Group, error) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	prepare(cmd.SysProcAttr)
-	if err := cmd.Start(); err != nil {
+	out, err := pipeOutput(cmd)
+	if err != nil {
 		return nil, err
 	}
-	g := &Group{cmd: cmd, done: make(chan struct{}), Grace: DefaultGrace}
+	err = cmd.Start()
+	out.started()
+	if err != nil {
+		out.close()
+		return nil, err
+	}
+	g := &Group{cmd: cmd, out: out, killed: make(chan struct{}), done: make(chan struct{}), Grace: DefaultGrace}
 	if err := g.sys.attach(cmd.Process); err != nil {
 		_ = cmd.Process.Kill() // already failing; Wait reaps it either way
 		_ = cmd.Wait()         // the attach error is the one to report
+		out.close()
 		return nil, err
 	}
 	g.started, _ = StartTime(cmd.Process.Pid) // zero if unknown; only used to recognize leftovers
@@ -79,7 +99,9 @@ func (g *Group) Pids() ([]int, error) {
 	return g.sys.pids(g.Pid())
 }
 
-// Done is closed once the program and its group have exited.
+// Done is closed once the program and its group have exited. A process the
+// program left in its group counts as running while it holds the program's
+// output; see wait.
 func (g *Group) Done() <-chan struct{} {
 	return g.done
 }
@@ -114,18 +136,29 @@ func (g *Group) Stop() error {
 	g.mu.Lock()
 	err = g.sys.kill(g.Pid())
 	g.mu.Unlock()
+	g.killing.Do(func() { close(g.killed) })
 	if err != nil {
-		return err
+		// Killing can also fail because the group is already exiting.
+		select {
+		case <-g.done:
+			return nil
+		case <-time.After(outputDelay + time.Second):
+			return err
+		}
 	}
 	<-g.done
 	return nil
 }
 
+// wait waits for the program to exit, and then ends anything it left in its
+// group, so that nothing it started outlives it. The exception is what still
+// holds the program's output: a launcher can start the real app and exit, so
+// that runs until it exits too or is stopped.
 func (g *Group) wait() {
 	err := g.cmd.Wait()
+	g.waitForOutput()
+	g.out.close()
 
-	// The program has exited; end anything it left behind so nothing it
-	// started outlives it.
 	g.mu.Lock()
 	_ = g.sys.kill(g.Pid()) // best effort; the group is usually already empty
 	g.sys.release()
@@ -133,4 +166,36 @@ func (g *Group) wait() {
 
 	g.err = err
 	close(g.done)
+}
+
+// waitForOutput waits until nothing in the group can write any more output,
+// and what it wrote has been read.
+func (g *Group) waitForOutput() {
+	tick := time.NewTicker(emptyCheck)
+	defer tick.Stop()
+	for killed := false; !killed && !g.releaseIfEmpty(); {
+		select {
+		case <-g.out.copied:
+			return
+		case <-g.killed:
+			killed = true
+		case <-tick.C:
+		}
+	}
+	select {
+	case <-g.out.copied:
+	case <-time.After(outputDelay):
+	}
+}
+
+// releaseIfEmpty reports whether the group is empty, and if so makes sure its
+// ID, which the OS can now reuse, is never signaled again.
+func (g *Group) releaseIfEmpty() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.sys.empty(g.Pid()) {
+		return false
+	}
+	g.sys.release()
+	return true
 }

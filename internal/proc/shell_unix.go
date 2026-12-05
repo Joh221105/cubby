@@ -9,3 +9,7 @@ import "os/exec"
 func Shell(line string) *exec.Cmd {
 	return exec.Command("/bin/sh", "-c", line)
 }
+
+// NoConsole keeps cmd from opening a console window on Windows. Programs run
+// with Start never open one.
+func NoConsole(*exec.Cmd) {}

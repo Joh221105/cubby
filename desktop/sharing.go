@@ -22,9 +22,15 @@ func init() {
 	application.RegisterEvent[OpenRequest](openEvent)
 }
 
+// OpenRequest kinds.
+const (
+	openGitHub = "github"
+	openFile   = "file"
+)
+
 // OpenRequest is an app to show the install review for.
 type OpenRequest struct {
-	Kind   string `json:"kind"`   // "github" or "file"
+	Kind   string `json:"kind"`   // openGitHub or openFile
 	Target string `json:"target"` // owner/repo[@ref], or a file path
 }
 
@@ -119,14 +125,26 @@ func (s *LibraryService) ShowFile(path string) error {
 	return application.Get().Browser.OpenFile(filepath.Dir(path))
 }
 
-// TakeOpenRequest returns the install Cubby was asked to show before the UI
-// was ready for it, once. Requests that arrive later come as events too.
+// TakeOpenRequest returns the next install Cubby was asked to show, once, or
+// nil if there are no more. The UI takes them when it's ready, and whenever
+// an event says there's another.
 func (s *LibraryService) TakeOpenRequest() *OpenRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r := s.opened
+	if len(s.opened) == 0 {
+		return nil
+	}
+	r := s.opened[0]
+	s.opened = s.opened[1:]
+	return &r
+}
+
+func (s *LibraryService) takeOpenRequests() []OpenRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	requests := s.opened
 	s.opened = nil
-	return r
+	return requests
 }
 
 // openArg shows the install review for an argument Cubby was opened with: a
@@ -138,9 +156,9 @@ func (s *LibraryService) openArg(arg string) bool {
 		if err != nil {
 			return false
 		}
-		s.open(OpenRequest{Kind: "github", Target: ref.String()})
+		s.open(OpenRequest{Kind: openGitHub, Target: ref.String()})
 	case strings.EqualFold(filepath.Ext(arg), bundle.Ext):
-		s.open(OpenRequest{Kind: "file", Target: arg})
+		s.open(OpenRequest{Kind: openFile, Target: arg})
 	default:
 		return false
 	}
@@ -149,7 +167,7 @@ func (s *LibraryService) openArg(arg string) bool {
 
 func (s *LibraryService) open(r OpenRequest) {
 	s.mu.Lock()
-	s.opened = &r
+	s.opened = append(s.opened, r)
 	window := s.window
 	s.mu.Unlock()
 	if app := application.Get(); app != nil {

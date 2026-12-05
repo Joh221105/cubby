@@ -119,7 +119,7 @@ func (v *validator) readLaunch(t *table, rt Runtime) launchSpec {
 			v.fail(key, fmt.Sprintf("`%s` must not be empty", key), "set the command that starts the app")
 		}
 		if rt.Kind != RuntimeNative {
-			v.checkVars(key, run)
+			v.checkCommand(key, run)
 		}
 		s.run = field[string]{run, key}
 	}

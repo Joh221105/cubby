@@ -1,0 +1,82 @@
+{
+ "agree_by_split": {
+  "dev": {
+   "agree": 95,
+   "judged": 95
+  },
+  "test": {
+   "agree": 82,
+   "judged": 88
+  },
+  "train": {
+   "agree": 4,
+   "judged": 4
+  }
+ },
+ "fields": {
+  "entrypoint": {
+   "agree": 33,
+   "agreement": 0.9167,
+   "both blank": 10,
+   "disagree": 3,
+   "judged": 36,
+   "label leaky": 3,
+   "label missing": 2,
+   "not an app": 1
+  },
+  "launch_type": {
+   "agree": 36,
+   "agreement": 1.0,
+   "both blank": 7,
+   "judged": 36,
+   "label leaky": 2,
+   "label missing": 6,
+   "not an app": 1
+  },
+  "launcher": {
+   "agree": 36,
+   "agreement": 0.973,
+   "both blank": 6,
+   "disagree": 1,
+   "judged": 37,
+   "label leaky": 3,
+   "label missing": 5,
+   "not an app": 1
+  },
+  "port_handling": {
+   "agree": 22,
+   "agreement": 1.0,
+   "both blank": 12,
+   "judged": 22,
+   "label leaky": 2,
+   "label missing": 16
+  },
+  "runtime_kind": {
+   "agree": 39,
+   "agreement": 1.0,
+   "both blank": 6,
+   "judged": 39,
+   "label leaky": 2,
+   "label missing": 3,
+   "not an app": 2
+  },
+  "runtime_version": {
+   "agree": 15,
+   "agreement": 0.8824,
+   "both blank": 30,
+   "disagree": 2,
+   "judged": 17,
+   "label missing": 2,
+   "not an app": 3
+  }
+ },
+ "labels_version": "v2, after labeler changes made with these answers known",
+ "not_an_app": 8,
+ "repos_by_split": {
+  "dev": 27,
+  "test": 23,
+  "train": 2
+ },
+ "reviewed": 52,
+ "status": "model-reviewed, not human-verified"
+}

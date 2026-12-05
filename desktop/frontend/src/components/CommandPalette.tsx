@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { useModal } from "../dialog";
 import type { LibraryApp } from "../library/types";
-import { recentApps, searchApps, statusLabels } from "../library/view";
+import { appBadges, recentApps, searchApps } from "../library/view";
 import { AppArt } from "./AppArt";
 
 /**
@@ -19,6 +20,8 @@ export function CommandPalette({
   onOpen: (app: LibraryApp) => void;
   onClose: () => void;
 }) {
+  const dialog = useRef<HTMLDivElement>(null);
+  useModal(dialog, { onClose });
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const results = useMemo(
@@ -42,7 +45,9 @@ export function CommandPalette({
   return (
     <div className="palette__backdrop" onMouseDown={onClose}>
       <div
+        ref={dialog}
         className="palette"
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Find an app"
@@ -72,9 +77,6 @@ export function CommandPalette({
                 event.preventDefault();
                 choose(highlighted, event.shiftKey);
                 break;
-              case "Escape":
-                onClose();
-                break;
             }
           }}
         />
@@ -91,7 +93,9 @@ export function CommandPalette({
               <AppArt app={app} variant="icon" />
               <span className="palette__name">{app.name}</span>
               <span className="palette__summary">{app.summary}</span>
-              {app.status !== "ready" && <span className="palette__status">{statusLabels[app.status]}</span>}
+              {appBadges(app).map(
+                (badge) => badge.kind !== "update" && <span key={badge.kind} className="palette__status">{badge.label}</span>,
+              )}
             </li>
           ))}
           {results.length === 0 && (

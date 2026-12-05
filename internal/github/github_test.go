@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,7 +33,17 @@ func TestParseRef(t *testing.T) {
 	if got, err := github.ParseRef("  john/serve\n"); err != nil || got.FullName() != "john/serve" {
 		t.Errorf("ParseRef with spaces = %+v, %v", got, err)
 	}
-	for _, bad := range []string{"", "serve", "john/serve/extra", "john/..", "-john/serve", "john/serve@bad ref", "https://gitlab.com/john/serve"} {
+	if got, err := github.ParseRef("john/serve@क्\u200dष"); err != nil || got.Ref != "क्\u200dष" {
+		t.Errorf("ParseRef with a joiner = %+v, %v", got, err)
+	}
+	// Joiners are part of how some languages are written.
+	if got, err := github.ParseRef("john/serve@می\u200cخواهم"); err != nil || got.Ref != "می\u200cخواهم" {
+		t.Errorf("ParseRef with a joiner = %+v, %v", got, err)
+	}
+	for _, bad := range []string{"john/serve@a\u0085b", "john/serve@a\u00a0b", "john/serve@a\u2028b", "john/serve@a\x7fb", "john/serve@v1\u202e2v",
+		"john/serve@v\u200b1", "john/serve@v\ufeff1", "john/serve@v\u00ad1",
+		"", "serve", "john/serve/extra", "john/..", "-john/serve", "john/serve@bad ref",
+		"john/serve@..", "john/serve@a/../../b", "john/serve@v1\x00", "john/serve.git.git", "https://gitlab.com/john/serve"} {
 		if _, err := github.ParseRef(bad); err == nil {
 			t.Errorf("ParseRef(%q) succeeded", bad)
 		}
@@ -200,11 +211,15 @@ type staticToken string
 
 func (s staticToken) Token(context.Context) (string, error) { return string(s), nil }
 
+// memoryStore is safe to share, since a refresh can outlive its caller.
 type memoryStore struct {
+	mu    sync.Mutex
 	token *github.Token
 }
 
 func (m *memoryStore) Load() (github.Token, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.token == nil {
 		return github.Token{}, github.ErrNotSignedIn
 	}
@@ -212,11 +227,15 @@ func (m *memoryStore) Load() (github.Token, error) {
 }
 
 func (m *memoryStore) Save(t github.Token) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.token = &t
 	return nil
 }
 
 func (m *memoryStore) Delete() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.token = nil
 	return nil
 }

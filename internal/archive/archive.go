@@ -1,12 +1,16 @@
 // Package archive unpacks .tar.gz and .zip archives safely: an entry that
-// would land outside the destination, through its name or a symlink, is
-// refused rather than written.
+// would land outside the destination, through its name or through symlinks, is
+// refused rather than written, and so is an archive that unpacks to more than
+// DefaultLimits.
 package archive
 
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +18,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
+
+	"github.com/Joh221105/cubby/internal/snapshot"
 )
 
 // Extract unpacks the .tar.gz or .zip file at path into dst, which must not
@@ -30,10 +37,7 @@ func Extract(path, name, dst string) error {
 		defer f.Close() //nolint:errcheck // read-only
 		return ExtractTarGz(f, dst)
 	case strings.HasSuffix(name, ".zip"):
-		if err := os.Mkdir(dst, 0o755); err != nil {
-			return err
-		}
-		return extractZip(path, dst)
+		return extractZip(path, dst, DefaultLimits)
 	}
 	return fmt.Errorf("don't know how to unpack %s", name)
 }
@@ -41,95 +45,132 @@ func Extract(path, name, dst string) error {
 // ExtractTarGz unpacks a gzipped tar stream into dst, which must not exist.
 // Entries that would land outside dst are refused.
 func ExtractTarGz(r io.Reader, dst string) error {
-	if err := os.Mkdir(dst, 0o755); err != nil {
-		return err
-	}
+	return extractTarGz(r, dst, DefaultLimits)
+}
+
+func extractTarGz(r io.Reader, dst string, limits Limits) error {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return err
 	}
-	tr := tar.NewReader(gz)
+	return Unpack(dst, limits, func(f *Folder) error {
+		execs, err := unpackTar(tar.NewReader(gz), f)
+		if err != nil || hasExecBits || len(execs) == 0 {
+			return err
+		}
+		return recordExecs(f, dst, execs)
+	})
+}
+
+// hasExecBits is whether this OS's files say if they are executable.
+var hasExecBits = runtime.GOOS != "windows"
+
+// recordExecs leaves a snapshot record of the archive's executables in its
+// top folder, for an OS that can't mark the files themselves, so an app has
+// the same hash on every OS and exports with its executables.
+func recordExecs(f *Folder, dst string, execs []snapshot.File) error {
+	top, err := OnlyChild(dst)
+	if err != nil {
+		return err
+	}
+	// Links don't exist yet, but callers will see them: one beside the only
+	// folder means it isn't the top.
+	for _, l := range f.links {
+		if path.Dir(l.name) == "." {
+			top = dst
+		}
+	}
+	prefix, err := filepath.Rel(dst, top)
+	if err != nil {
+		return err
+	}
+	for i := range execs {
+		execs[i].Path = strings.TrimPrefix(execs[i].Path, prefix+"/")
+	}
+	record, err := snapshot.EncodeIndex(snapshot.Snapshot{Hash: snapshot.Digest(execs), Files: execs})
+	if err != nil {
+		return err
+	}
+	return f.File(path.Join(prefix, snapshot.IndexPath), bytes.NewReader(record), 0o644)
+}
+
+// inCubbyFolder reports whether an entry is in the .cubby folder at the
+// archive's root, or of the folder wrapping its contents.
+func inCubbyFolder(name string) bool {
+	name = path.Clean(strings.ReplaceAll(name, `\`, "/"))
+	_, unwrapped, _ := strings.Cut(name, "/")
+	return snapshot.Reserved(name) || snapshot.Reserved(unwrapped)
+}
+
+// unpackTar unpacks a tar stream into f and returns the executables in it.
+func unpackTar(tr *tar.Reader, f *Folder) ([]snapshot.File, error) {
+	var execs []snapshot.File
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			return execs, nil
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
-		target, err := within(dst, hdr.Name)
-		if err != nil {
-			return err
+		if !hasExecBits && inCubbyFolder(hdr.Name) {
+			// Copy would believe the archive's own record, and never copies
+			// this folder anyway.
+			if err := f.skip(hdr.Size); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			err = os.MkdirAll(target, 0o755)
+			err = f.Dir(hdr.Name)
 		case tar.TypeReg:
-			err = writeFile(target, tr, fs.FileMode(hdr.Mode).Perm())
+			perm := fs.FileMode(hdr.Mode).Perm()
+			if perm&0o111 == 0 {
+				err = f.File(hdr.Name, tr, perm)
+				break
+			}
+			sum := sha256.New()
+			err = f.File(hdr.Name, io.TeeReader(tr, sum), perm)
+			execs = append(execs, snapshot.File{Path: path.Clean(hdr.Name), Kind: snapshot.KindExec,
+				SHA256: hex.EncodeToString(sum.Sum(nil))})
 		case tar.TypeSymlink:
-			if _, linkErr := within(dst, path.Join(path.Dir(hdr.Name), hdr.Linkname)); linkErr != nil || path.IsAbs(hdr.Linkname) {
-				return fmt.Errorf("%s links outside the archive", hdr.Name)
-			}
-			if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
-				err = os.Symlink(hdr.Linkname, target)
-			}
+			err = f.Link(hdr.Name, hdr.Linkname)
+		default:
+			err = f.skip(hdr.Size)
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 }
 
-func extractZip(archive, dst string) error {
+func extractZip(archive, dst string, limits Limits) error {
 	r, err := zip.OpenReader(archive)
 	if err != nil {
 		return err
 	}
 	defer r.Close() //nolint:errcheck // read-only
-	for _, f := range r.File {
-		target, err := within(dst, f.Name)
-		if err != nil {
-			return err
-		}
-		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(target, 0o755); err != nil {
+	return Unpack(dst, limits, func(f *Folder) error {
+		for _, e := range r.File {
+			if err := unpackZipEntry(e, f); err != nil {
 				return err
 			}
-			continue
 		}
-		rc, err := f.Open()
-		if err != nil {
-			return err
-		}
-		err = writeFile(target, rc, f.Mode().Perm()|0o600)
-		if err := errors.Join(err, rc.Close()); err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
-func writeFile(path string, r io.Reader, perm fs.FileMode) (err error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
+func unpackZipEntry(e *zip.File, f *Folder) error {
+	if e.FileInfo().IsDir() {
+		return f.Dir(e.Name)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	rc, err := e.Open()
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-	_, err = io.Copy(f, r)
-	return err
-}
-
-// within joins an archive entry's name onto dst, refusing names that escape
-// it ("../x", "/etc/x").
-func within(dst, name string) (string, error) {
-	rel := path.Clean(strings.ReplaceAll(name, `\`, "/"))
-	if path.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", fmt.Errorf("archive entry %q points outside its folder", name)
-	}
-	return filepath.Join(dst, filepath.FromSlash(rel)), nil
+	err = f.File(e.Name, rc, e.Mode().Perm()|0o600)
+	return errors.Join(err, rc.Close())
 }
 
 // OnlyChild returns the single folder inside dir, or dir itself if it holds

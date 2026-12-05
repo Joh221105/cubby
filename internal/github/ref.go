@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Ref names a repository and, optionally, a tag, branch, or commit in it.
@@ -50,13 +52,29 @@ func ParseRef(s string) (Ref, error) {
 		return Ref{}, fmt.Errorf("%q isn't a GitHub repository; use owner/repo or a github.com link", s)
 	}
 	r.Owner, r.Repo = parts[0], strings.TrimSuffix(parts[1], ".git")
-	if !ownerName.MatchString(r.Owner) || !repoName.MatchString(r.Repo) || r.Repo == "." || r.Repo == ".." {
+	if !ownerName.MatchString(r.Owner) || !repoName.MatchString(r.Repo) || r.Repo == "." || r.Repo == ".." ||
+		strings.HasSuffix(r.Repo, ".git") { // GitHub has no such names, and the suffix would be dropped on the next read
 		return Ref{}, fmt.Errorf("%q isn't a valid GitHub repository name", r.Owner+"/"+r.Repo)
 	}
-	if strings.ContainsAny(r.Ref, " \t\n~^:?*[\\") {
+	if !validRefName(r.Ref) {
 		return Ref{}, fmt.Errorf("%q isn't a valid tag, branch, or commit", r.Ref)
 	}
 	return r, nil
+}
+
+// validRefName follows the rules of git check-ref-format that keep a name
+// readable and inside its own repository in a URL. Empty is valid.
+func validRefName(ref string) bool {
+	return utf8.ValidString(ref) && !strings.ContainsAny(ref, "~^:?*[\\") && !strings.ContainsFunc(ref, misleading) &&
+		!strings.Contains(ref, "..") && ref != "."
+}
+
+// misleading reports spaces, control characters, and invisible ones, which
+// could make a review show a different name. Joiners are part of how some
+// languages are written.
+func misleading(r rune) bool {
+	const zwnj, zwj = '\u200c', '\u200d'
+	return unicode.IsSpace(r) || unicode.IsControl(r) || (unicode.Is(unicode.Cf, r) && r != zwnj && r != zwj)
 }
 
 // FullName is "owner/repo".

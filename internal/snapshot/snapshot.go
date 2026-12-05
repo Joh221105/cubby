@@ -14,7 +14,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
+	"unicode"
 )
 
 // DefaultExclude is never copied, on top of an app's [package].exclude:
@@ -52,6 +55,11 @@ const (
 	KindLink FileKind = "link"
 )
 
+// hasExecBits is whether this OS's files say if they are executable. Windows'
+// don't, so there Copy takes it from the folder's record, for apps that came
+// from a .cubby file or GitHub, and hashes and exports match other OSes'.
+var hasExecBits = runtime.GOOS != "windows"
+
 // Digest is the hash of a list of files, in the order given. Copy lists
 // files in lexical order, so the same files always give the same digest.
 func Digest(files []File) string {
@@ -72,10 +80,14 @@ func Digest(files []File) string {
 // An exclude pattern without a slash matches a file or folder name at any
 // depth ("dist"); a pattern with a slash matches a path from the app's root
 // ("assets/raw"). Both use path.Match syntax. Excluding a folder skips
-// everything inside it.
+// everything inside it. Cubby's own folder is never copied (see Reserved).
 func Copy(src, dst string, exclude []string) (Snapshot, error) {
 	if err := os.Mkdir(dst, 0o755); err != nil {
 		return Snapshot{}, err
+	}
+	var execs map[string]string
+	if !hasExecBits {
+		execs = recordedExecs(src)
 	}
 	var files []File
 	err := filepath.WalkDir(src, func(p string, entry fs.DirEntry, err error) error {
@@ -87,7 +99,7 @@ func Copy(src, dst string, exclude []string) (Snapshot, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if excluded(rel, exclude) {
+		if Reserved(rel) || excluded(rel, exclude) {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
@@ -95,12 +107,24 @@ func Copy(src, dst string, exclude []string) (Snapshot, error) {
 		}
 		f, err := copyEntry(p, filepath.Join(dst, filepath.FromSlash(rel)), rel, entry)
 		if err == nil && f != nil {
+			if f.Kind == KindFile && execs[f.Path] == f.SHA256 {
+				f.Kind = KindExec
+			}
 			files = append(files, *f)
 		}
 		return err
 	})
 	if err != nil {
 		return Snapshot{}, err
+	}
+	// Links come last: Windows needs to see what a link points to, to make
+	// the right kind.
+	for _, f := range files {
+		if f.Kind == KindLink {
+			if err := os.Symlink(filepath.FromSlash(f.Target), filepath.Join(dst, filepath.FromSlash(f.Path))); err != nil {
+				return Snapshot{}, LinkError(f.Path, err)
+			}
+		}
 	}
 	if files == nil {
 		files = []File{}
@@ -109,7 +133,7 @@ func Copy(src, dst string, exclude []string) (Snapshot, error) {
 }
 
 // copyEntry copies one walked entry and returns it as a File (nil for a
-// folder). WalkDir visits entries in lexical order, so the list doesn't depend
+// folder). It only describes links; Copy creates them. WalkDir visits entries in lexical order, so the list doesn't depend
 // on the file system.
 func copyEntry(src, dst, rel string, entry fs.DirEntry) (*File, error) {
 	info, err := entry.Info()
@@ -125,9 +149,9 @@ func copyEntry(src, dst, rel string, entry fs.DirEntry) (*File, error) {
 			return nil, err
 		}
 		if !InsideRoot(rel, target) {
-			return nil, fmt.Errorf("%s is a link to %s, outside the app folder", rel, target)
+			return nil, fmt.Errorf("%s is a link to %s, which leads or could lead outside the app folder", rel, target)
 		}
-		return &File{Path: rel, Kind: KindLink, Target: filepath.ToSlash(target)}, os.Symlink(target, dst)
+		return &File{Path: rel, Kind: KindLink, Target: filepath.ToSlash(target)}, nil
 	case mode.IsRegular():
 		kind := KindFile
 		if mode&0o111 != 0 {
@@ -170,6 +194,21 @@ func copyFile(src, dst string, perm fs.FileMode) (sum []byte, err error) {
 	return h.Sum(nil), nil
 }
 
+// Reserved reports whether rel, a slash-separated path from the app's root,
+// is Cubby's own .cubby folder or in it, under any name a file system could
+// take for it: in capitals, with the trailing dots and spaces Windows drops,
+// or with the invisible characters older Mac disks ignore.
+func Reserved(rel string) bool {
+	top, _, _ := strings.Cut(rel, "/")
+	top = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, top)
+	return strings.EqualFold(strings.TrimRight(top, " ."), path.Dir(IndexPath))
+}
+
 // excluded reports whether rel, a slash-separated path from the app's root,
 // matches any pattern.
 func excluded(rel string, patterns []string) bool {
@@ -188,11 +227,39 @@ func excluded(rel string, patterns []string) bool {
 
 // InsideRoot reports whether a symlink at rel pointing to target stays inside
 // the app folder, so the copy doesn't depend on files that won't travel.
+//
+// The target may only go up ("..") before it goes down. Where "a/.." leads
+// depends on whether a is itself a link, so links that are each inside could
+// otherwise climb out together. rel's own folders must be real folders, not
+// links. Then every link's ".." climbs only through those, and no chain of
+// links can leave.
 func InsideRoot(rel, target string) bool {
 	target = filepath.ToSlash(target)
-	if path.IsAbs(target) || filepath.IsAbs(target) {
+	if target == "" || path.IsAbs(target) || filepath.VolumeName(target) != "" {
 		return false
+	}
+	down := false
+	for part := range strings.SplitSeq(target, "/") {
+		switch part {
+		case "", ".":
+		case "..":
+			if down {
+				return false
+			}
+		default:
+			down = true
+		}
 	}
 	resolved := path.Join(path.Dir(rel), target)
 	return resolved != ".." && !strings.HasPrefix(resolved, "../")
+}
+
+// LinkError explains why the symlink at rel couldn't be created.
+func LinkError(rel string, err error) error {
+	const privilegeNotHeld = syscall.Errno(1314) // ERROR_PRIVILEGE_NOT_HELD
+	if runtime.GOOS == "windows" && errors.Is(err, privilegeNotHeld) {
+		return fmt.Errorf("%s is a link, and Windows only lets Cubby create links when Developer Mode is on "+
+			"(Settings > System > For developers); turn it on and try again", rel)
+	}
+	return err
 }

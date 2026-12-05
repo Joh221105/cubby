@@ -1,13 +1,22 @@
 import { describe, expect, it } from "vitest";
+import { installing, setupFailed } from "../test/apps";
 import type { LibraryApp } from "./types";
 import {
+  addedMessage,
+  appBadges,
   formatLastLaunched,
+  formatSize,
   fuzzyScore,
   pressPlay,
   recentApps,
   searchApps,
   sidebarGroups,
   sortApps,
+  statusLabels,
+  uninstalledMessage,
+  uninstallWarning,
+  usedMessage,
+  versionsLocked,
 } from "./view";
 
 function app(overrides: Partial<LibraryApp> & Pick<LibraryApp, "id" | "name">): LibraryApp {
@@ -121,5 +130,69 @@ describe("formatLastLaunched", () => {
 
   it("shows a date for older launches", () => {
     expect(formatLastLaunched(new Date(2026, 8, 20).getTime(), now)).toMatch(/20/);
+  });
+});
+
+describe("incoming versions", () => {
+  const updating = app({ id: "u", name: "U", incoming: installing });
+  const failed = app({ id: "u", name: "U", incoming: setupFailed });
+
+  it("are badged after the app's own state, and before available updates", () => {
+    const update = { ref: "v2", commit: "abc" };
+    const labels = (a: LibraryApp) => appBadges(a).map((badge) => badge.label);
+    expect(labels({ ...updating, update })).toEqual(["Updating"]);
+    expect(labels({ ...updating, status: "running" })).toEqual(["Running"]);
+    expect(labels({ ...notes, update })).toEqual(["Update"]);
+    expect(labels(notes)).toEqual([]);
+  });
+
+  it("always have a badge if they failed, whatever the app is doing", () => {
+    for (const status of Object.keys(statusLabels) as LibraryApp["status"][]) {
+      const labels = appBadges({ ...failed, status }).map((badge) => badge.label);
+      expect(labels).toEqual(status === "ready" ? ["Update failed"] : [statusLabels[status], "Update failed"]);
+    }
+  });
+
+  it("lock the app's versions only while they're being set up", () => {
+    expect(versionsLocked(updating)).toBe("Wait for U's setup to finish");
+    expect(versionsLocked(failed)).toBeUndefined();
+    expect(versionsLocked({ ...failed, status: "stopping" })).toBe("Stop U first");
+    expect(versionsLocked({ ...notes, status: "installing" })).toBe("Wait for Notes's setup to finish");
+    expect(versionsLocked({ ...notes, status: "setup-failed" })).toBeUndefined();
+  });
+
+  it("are what adding an app again is about", () => {
+    expect(addedMessage(updating, true)).toBe("U 1.1.0 is already being set up.");
+    expect(addedMessage(updating, false)).toBeUndefined(); // its page says it all
+    expect(addedMessage(failed, true)).toBe("U 1.0.0 is already in your library.");
+    expect(addedMessage(notes, false)).toBeUndefined();
+  });
+
+  it("aren't reported as used until they're set up", () => {
+    expect(usedMessage(notes, { id: 2, version: "1.1.0", setupStatus: "failed" })).toBeUndefined();
+    expect(usedMessage(notes, { id: 2, version: "1.1.0" })).toBe("Notes is on version 1.1.0. Its data is unchanged.");
+  });
+});
+
+describe("sizes", () => {
+  it.each([
+    [0, "0 KB"],
+    [1, "1 KB"],
+    [2048, "2 KB"],
+    [5.5 * 1024 * 1024, "5.5 MB"],
+    [2.25 * 1024 ** 3, "2.3 GB"],
+    [2048 * 1024 ** 3, "2048.0 GB"],
+  ])("formats %d as %s", (bytes, want) => {
+    expect(formatSize(bytes)).toBe(want);
+  });
+
+  it("are in what's said after uninstalling", () => {
+    expect(uninstalledMessage({ name: "U", bytes: 2048, dataDir: "", warning: "" })).toBe("Uninstalled U and freed 2 KB.");
+    expect(uninstalledMessage({ name: "U", bytes: 2048, dataDir: "/data/u", warning: "" })).toContain("still in /data/u.");
+    const partial = { name: "U", bytes: 2048, warning: "u is uninstalled, but a file is in use" };
+    expect(uninstallWarning({ ...partial, dataDir: "/data/u" })).toBe(
+      "U is uninstalled, but a file is in use. Its data was kept, in /data/u.",
+    );
+    expect(uninstallWarning({ ...partial, dataDir: "" })).toBe("U is uninstalled, but a file is in use.");
   });
 });

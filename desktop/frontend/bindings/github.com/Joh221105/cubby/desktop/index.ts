@@ -11,9 +11,11 @@ export {
 export type {
     Account,
     AddAppResult,
+    CleanupResult,
     ExportResult,
     OpenRequest,
     ReviewResult,
     SignInCode,
-    Status
+    Status,
+    UninstallResult
 } from "./models.js";

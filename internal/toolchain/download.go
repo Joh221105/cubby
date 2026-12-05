@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
+
+	"github.com/Joh221105/cubby/internal/httpclient"
 )
 
 // fetch downloads url into a temporary file in dir and checks that its
@@ -26,12 +28,12 @@ func (m *Manager) fetch(ctx context.Context, url, wantSum, dir string) (string, 
 		return "", err
 	}
 	h := sha256.New()
-	_, copyErr := io.Copy(io.MultiWriter(f, h), body)
+	_, copyErr := io.Copy(io.MultiWriter(f, h), httpclient.Limit(body, m.maxDownload))
 	if err := errors.Join(copyErr, f.Close()); err != nil {
 		return "", errors.Join(fmt.Errorf("downloading %s: %w", url, err), os.Remove(f.Name()))
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); !strings.EqualFold(got, wantSum) {
-		return "", errors.Join(fmt.Errorf("%s doesn't match its published checksum (got %s, want %s)", url, got, wantSum), os.Remove(f.Name()))
+		return "", errors.Join(fmt.Errorf("%s doesn't match its checksum (got %s, want %s)", url, got, wantSum), os.Remove(f.Name()))
 	}
 	return f.Name(), nil
 }
@@ -60,8 +62,11 @@ func (m *Manager) getText(ctx context.Context, url string) (string, error) {
 		return "", err
 	}
 	defer body.Close() //nolint:errcheck // read-only
-	data, err := io.ReadAll(io.LimitReader(body, 1<<20))
-	return string(data), err
+	data, err := io.ReadAll(httpclient.Limit(body, 1<<20))
+	if err != nil {
+		return "", fmt.Errorf("downloading %s: %w", url, err)
+	}
+	return string(data), nil
 }
 
 // checksumFor finds file's SHA-256 in a checksum list ("<sum>  <file>" lines).

@@ -1,5 +1,6 @@
+import { useId } from "react";
 import type { LibraryApp } from "../library/types";
-import { statusLabels } from "../library/view";
+import { appBadges } from "../library/view";
 import { AppArt } from "./AppArt";
 import { PlayButton } from "./PlayButton";
 
@@ -15,16 +16,26 @@ export function AppCapsule({
   onOpen: (app: LibraryApp) => void;
   onPlay: (app: LibraryApp) => void;
 }) {
+  const badgesId = useId();
+  const badges = appBadges(app);
   return (
     <article className={`capsule capsule--${shape}`}>
-      <button type="button" className="capsule__open" onClick={() => onOpen(app)} aria-label={`Open ${app.name}`}>
+      <button
+        type="button"
+        className="capsule__open"
+        onClick={() => onOpen(app)}
+        aria-label={`Open ${app.name}`}
+        aria-describedby={badges.length > 0 ? badgesId : undefined}
+      >
         <AppArt app={app} variant={shape} />
       </button>
-      {app.status !== "ready" ? (
-        <span className={`badge badge--${app.status}`}>{statusLabels[app.status]}</span>
-      ) : (
-        app.update && <span className="badge badge--update">Update</span>
-      )}
+      <div id={badgesId} className="capsule__badges">
+        {badges.map((badge) => (
+          <span key={badge.kind} className={`badge badge--${badge.kind}`}>
+            {badge.label}
+          </span>
+        ))}
+      </div>
       <div className="capsule__hover">
         <PlayButton app={app} size="small" onPlay={onPlay} />
       </div>

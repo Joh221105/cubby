@@ -230,7 +230,7 @@ func (v *validator) setup(t *table, kind RuntimeKind) Setup {
 		if strings.TrimSpace(run) == "" {
 			v.fail("setup.run", "`setup.run` must not be empty", "remove it, or set the command to run")
 		}
-		v.checkVars("setup.run", run)
+		v.checkCommand("setup.run", run)
 	}
 	if requirements, ok := t.str("requirements"); ok {
 		s.Requirements = requirements

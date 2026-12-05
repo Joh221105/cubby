@@ -127,6 +127,51 @@ func TestGitHubVersionsKeepTheirSource(t *testing.T) {
 	}
 }
 
+// A version imported again is recorded as it was imported last, so that its
+// commit isn't offered as an update for good. Only another import from the
+// same repository counts.
+func TestReimportingFromANewCommit(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	old := Version{AppID: "dev.john.textbook", Version: "1.0.0", ContentHash: "h", Source: SourceGitHub,
+		Repo: "john/textbook", CommitSHA: "aaaaaaa1", ImportedAt: time.UnixMilli(1_700_000_000_000), SetupStatus: SetupReady}
+	first, _, err := s.RecordImport(ctx, "Textbook", old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		change func(v *Version)
+		taken  bool
+	}{
+		"same repository":    {func(v *Version) { v.SourceRef, v.Private = "main", true }, true},
+		"same, in capitals":  {func(v *Version) { v.Repo = "John/Textbook" }, true},
+		"another repository": {func(v *Version) { v.Repo = "mallory/textbook" }, false},
+		"a folder":           {func(v *Version) { v.Source, v.SourcePath, v.Repo, v.CommitSHA = SourceFolder, "/src", "", "" }, false},
+	} {
+		// Back to where it started.
+		if _, _, err := s.RecordImport(ctx, "Textbook", old); err != nil {
+			t.Fatal(err)
+		}
+		again := old
+		again.CommitSHA, again.ImportedAt = "bbbbbbb2", old.ImportedAt.Add(time.Hour)
+		c.change(&again)
+		got, created, err := s.RecordImport(ctx, "Textbook", again)
+		if err != nil || created {
+			t.Errorf("%s: RecordImport() = created %v, %v", name, created, err)
+		}
+		want := first
+		if c.taken {
+			want.CommitSHA, want.SourceRef, want.Private = again.CommitSHA, again.SourceRef, again.Private
+		}
+		if got != want {
+			t.Errorf("%s: RecordImport() = %+v, want %+v", name, got, want)
+		}
+		if app, err := s.App(ctx, old.AppID); err != nil || app.Current != got {
+			t.Errorf("%s: recorded %+v, %v; want %+v", name, app.Current, err, got)
+		}
+	}
+}
+
 func TestSwitchingVersions(t *testing.T) {
 	ctx := context.Background()
 	s := openStore(t)

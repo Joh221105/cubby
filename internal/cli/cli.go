@@ -43,6 +43,7 @@ func newRootCmd() *cobra.Command {
 		SilenceErrors: true,
 	}
 	root.AddCommand(newInitCmd(), newValidateCmd(), newImportCmd(), newLoginCmd(), newLogoutCmd(),
-		newUpdateCmd(), newVersionsCmd(), newRollbackCmd(), newExportCmd())
+		newUpdateCmd(), newVersionsCmd(), newRollbackCmd(), newExportCmd(),
+		newUninstallCmd(), newCleanCmd())
 	return root
 }

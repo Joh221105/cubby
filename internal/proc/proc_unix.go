@@ -46,7 +46,19 @@ func (s *sysGroup) signal(pid int, sig syscall.Signal) error {
 	if errors.Is(err, syscall.ESRCH) {
 		return nil // the group is already empty
 	}
+	if errors.Is(err, syscall.EPERM) && sig == syscall.SIGTERM {
+		// macOS also says this of a group that has exited but hasn't been
+		// reaped, so find out by waiting for it.
+		return nil
+	}
 	return err
+}
+
+// empty reports whether no process in the group can run any more. One that
+// can't be signaled has exited and waits to be reaped, or isn't Cubby's to
+// stop.
+func (s *sysGroup) empty(pid int) bool {
+	return s.released || syscall.Kill(-pid, 0) != nil
 }
 
 func (s *sysGroup) release() {

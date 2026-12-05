@@ -5,20 +5,71 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+
+	"github.com/Joh221105/cubby/internal/snapshot"
 )
 
-func TestWithinRefusesNamesLeavingTheFolder(t *testing.T) {
-	for _, name := range []string{"../evil", "a/../../evil", "/etc/evil", `..\evil`} {
-		if _, err := within(t.TempDir(), name); err == nil {
-			t.Errorf("within(%q) succeeded", name)
+func TestCleanRefusesNamesLeavingTheFolder(t *testing.T) {
+	for _, name := range []string{"../evil", "a/../../evil", "/etc/evil", `..\evil`, strings.Repeat("a/", 1000)} {
+		if _, err := clean(name); err == nil {
+			t.Errorf("clean(%q) succeeded", name)
 		}
 	}
-	if got, err := within("/dst", "node-v24/bin/node"); err != nil || got != filepath.Join("/dst", "node-v24", "bin", "node") {
-		t.Errorf("within(node-v24/bin/node) = %q, %v", got, err)
+	for name, want := range map[string]string{"node-v24/bin/node": "node-v24/bin/node", "./": ".", `a\b`: "a/b"} {
+		if got, err := clean(name); err != nil || got != want {
+			t.Errorf("clean(%q) = %q, %v", name, got, err)
+		}
+	}
+}
+
+func TestExtractEnforcesLimits(t *testing.T) {
+	data := tarGz(t, []tarEntry{{name: "a/b/one", body: "12345"}, {name: "a/b/two", body: "12345"}}) // 2 folders, 2 files
+	file := filepath.Join(t.TempDir(), "x.zip")
+	if err := os.WriteFile(file, zipOf(t, []string{"a/b/one", "a/b/two"}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, limits := range map[string]Limits{
+		"fits":     {MaxBytes: 10, MaxEntries: 4},
+		"too big":  {MaxBytes: 1, MaxEntries: 4},
+		"too many": {MaxBytes: 10, MaxEntries: 3},
+	} {
+		tarErr := extractTarGz(bytes.NewReader(data), filepath.Join(t.TempDir(), "out"), limits)
+		zipErr := extractZip(file, filepath.Join(t.TempDir(), "out"), limits)
+		if name == "fits" {
+			if tarErr != nil || zipErr != nil {
+				t.Errorf("%s: %v, %v", name, tarErr, zipErr)
+			}
+			continue
+		}
+		for _, err := range []error{tarErr, zipErr} {
+			if err == nil || !strings.Contains(err.Error(), "more than") {
+				t.Errorf("%s: error = %v", name, err)
+			}
+		}
+	}
+
+	// Entries that aren't unpacked still count: they cost time to read.
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Name: "x", Typeflag: 'Z', Size: 600}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(make([]byte, 600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	err := extractTarGz(bytes.NewReader(gzipped(t, buf.Bytes())), filepath.Join(t.TempDir(), "out"), Limits{MaxBytes: 500, MaxEntries: 4})
+	if err == nil {
+		t.Error("a skipped entry over the limit was accepted")
 	}
 }
 
@@ -34,6 +85,49 @@ func TestExtractTarGz(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(top, "site", "index.html")); err != nil || string(got) != "hi" {
 		t.Errorf("site/index.html = %q, %v", got, err)
+	}
+}
+
+func TestExtractRecordsExecutablesOnWindows(t *testing.T) {
+	defer func(old bool) { hasExecBits = old }(hasExecBits)
+	hasExecBits = false
+
+	entries := []tarEntry{{name: "repo-abc123/cubby.toml", body: "schema = 1"},
+		{name: "repo-abc123/bin/run", body: "#!/bin/sh", mode: 0o755}}
+	dst := filepath.Join(t.TempDir(), "out")
+	if err := ExtractTarGz(bytes.NewReader(tarGz(t, entries)), dst); err != nil {
+		t.Fatal(err)
+	}
+	s, err := snapshot.ReadIndex(filepath.Join(dst, "repo-abc123"))
+	if err != nil || len(s.Files) != 1 || s.Files[0].Path != "bin/run" || s.Files[0].Kind != snapshot.KindExec {
+		t.Errorf("recorded %+v, %v; want bin/run", s, err)
+	}
+
+	// The archive's own record is never the one Copy reads.
+	for _, own := range []string{".cubby", ".cubby/files.json", ".Cubby/files.json", ".cubby./files.json"} {
+		entries := []tarEntry{{name: "repo-abc123/" + own, body: "its own"}, {name: "repo-abc123/readme", body: "hi"}}
+		dst := filepath.Join(t.TempDir(), "out")
+		if err := ExtractTarGz(bytes.NewReader(tarGz(t, entries)), dst); err != nil {
+			t.Errorf("an archive holding %s: %v", own, err)
+		}
+		if _, err := snapshot.ReadIndex(filepath.Join(dst, "repo-abc123")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("an archive holding %s: ReadIndex() = %v, want no record", own, err)
+		}
+	}
+
+	// The record goes where OnlyChild says the app is, links included.
+	if runtime.GOOS != "windows" {
+		dst := filepath.Join(t.TempDir(), "out")
+		if err := ExtractTarGz(bytes.NewReader(tarGz(t, append(entries, tarEntry{name: "link", link: "repo-abc123"}))), dst); err != nil {
+			t.Fatal(err)
+		}
+		top, err := OnlyChild(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s, err := snapshot.ReadIndex(top); err != nil || len(s.Files) != 1 || s.Files[0].Path != "repo-abc123/bin/run" {
+			t.Errorf("recorded %+v, %v; want repo-abc123/bin/run", s, err)
+		}
 	}
 }
 
@@ -83,16 +177,28 @@ func TestExtractZip(t *testing.T) {
 
 type tarEntry struct {
 	name, body, link string
+	mode             int64 // 0o644 if zero
+	dir, linkTo      bool  // linkTo makes a link even if link is empty
 }
 
-func tarGz(t *testing.T, entries []tarEntry) []byte {
+func tarGz(t testing.TB, entries []tarEntry) []byte {
+	t.Helper()
+	return gzipped(t, tarOf(t, entries))
+}
+
+func tarOf(t testing.TB, entries []tarEntry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
+	tw := tar.NewWriter(&buf)
 	for _, e := range entries {
 		hdr := &tar.Header{Name: e.name, Mode: 0o644, Size: int64(len(e.body)), Typeflag: tar.TypeReg}
-		if e.link != "" {
+		if e.mode != 0 {
+			hdr.Mode = e.mode
+		}
+		if e.dir {
+			hdr.Typeflag = tar.TypeDir
+		}
+		if e.link != "" || e.linkTo {
 			hdr = &tar.Header{Name: e.name, Linkname: e.link, Typeflag: tar.TypeSymlink}
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
@@ -103,6 +209,16 @@ func tarGz(t *testing.T, entries []tarEntry) []byte {
 		}
 	}
 	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func gzipped(t testing.TB, data []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	if _, err := gz.Write(data); err != nil {
 		t.Fatal(err)
 	}
 	if err := gz.Close(); err != nil {

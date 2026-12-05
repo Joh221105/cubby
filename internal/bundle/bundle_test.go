@@ -41,6 +41,26 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+// A bundle keeps its executables, and so its hash, through any OS: Windows
+// doesn't record them in the files themselves.
+func TestRoundTripKeepsExecutables(t *testing.T) {
+	dir, h := installed(t, map[string]string{"cubby.toml": "schema = 1", "run.sh": "#!/bin/sh"})
+	h.Files[1].Kind = snapshot.KindExec // as macOS would have it
+	h.Hash = snapshot.Digest(h.Files)
+	for range 2 { // what is unpacked and installed exports the same again
+		unpacked := filepath.Join(t.TempDir(), "app")
+		if _, err := Read(writeBundle(t, dir, h), unpacked); err != nil {
+			t.Fatal(err)
+		}
+		dir = filepath.Join(t.TempDir(), "installed")
+		snap, err := snapshot.Copy(unpacked, dir, snapshot.DefaultExclude)
+		if err != nil || snap.Hash != h.Hash {
+			t.Fatalf("installed hash = %s, %v; want %s", snap.Hash, err, h.Hash)
+		}
+		h.Files = snap.Files
+	}
+}
+
 func TestReadRefusesTamperedBundles(t *testing.T) {
 	_, h := installed(t, map[string]string{"cubby.toml": "schema = 1", "site/index.html": "<h1>hi</h1>"})
 	header := func(h Header) []byte {

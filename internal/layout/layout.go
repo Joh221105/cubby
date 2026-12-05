@@ -2,9 +2,11 @@
 //
 //	Cubby/
 //	  cubby.db                 library database
+//	  cubby.lock               held by the process that owns the library
+//	  signin.lock              held while the GitHub sign-in is changed
 //	  apps/<app id>/<version>/ immutable installed versions
 //	  data/<app id>/           each app's CUBBY_DATA_DIR, kept across updates
-//	  logs/<app id>/           one log file per launch
+//	  logs/<app id>/           one log file per setup and launch
 //	  toolchains/              Node, Python, and uv, shared by all apps
 //	  staging/                 GitHub downloads waiting for review
 package layout
@@ -51,6 +53,17 @@ func Default() (Layout, error) {
 // Database is the library database file.
 func (l Layout) Database() string {
 	return filepath.Join(l.Root, "cubby.db")
+}
+
+// Lock is the file locked by the one process that may change the library.
+func (l Layout) Lock() string {
+	return filepath.Join(l.Root, "cubby.lock")
+}
+
+// SignInLock is the file locked while the GitHub sign-in is changed. It's
+// apart from Lock because that one is held for as long as Cubby is open.
+func (l Layout) SignInLock() string {
+	return filepath.Join(l.Root, "signin.lock")
 }
 
 // Toolchains holds the Node, Python, and uv installs that apps share.

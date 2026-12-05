@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Joh221105/cubby/internal/archive"
+	"github.com/Joh221105/cubby/internal/httpclient"
 )
 
 // Node returns an installed Node for the given major version ("24"),
@@ -44,6 +45,9 @@ func nodeToolchain(root, version string) Toolchain {
 	return Toolchain{Kind: "node", Version: version, BinDir: bin}
 }
 
+// maxNodeIndex bounds the list of releases, about 300 KB today.
+const maxNodeIndex = 16 << 20
+
 // latestNode finds the newest stable release with the given major version.
 func (m *Manager) latestNode(ctx context.Context, major string) (string, error) {
 	body, err := m.get(ctx, m.NodeDist+"/index.json")
@@ -54,7 +58,7 @@ func (m *Manager) latestNode(ctx context.Context, major string) (string, error) 
 	var releases []struct {
 		Version string `json:"version"`
 	}
-	if err := json.NewDecoder(body).Decode(&releases); err != nil {
+	if err := json.NewDecoder(httpclient.Limit(body, maxNodeIndex)).Decode(&releases); err != nil {
 		return "", fmt.Errorf("reading the list of Node releases: %w", err)
 	}
 	// The list is newest first and includes prereleases like "v27.0.0-alpha".

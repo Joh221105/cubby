@@ -1,0 +1,175 @@
+{
+ "any_command_by_stratum": {
+  "django": 21,
+  "express": 37,
+  "fastapi": 52,
+  "flask": 41,
+  "gradio": 35,
+  "next": 46,
+  "static": 9,
+  "streamlit": 38,
+  "vite": 35
+ },
+ "by_split": {
+  "dev": 108,
+  "test": 108,
+  "train": 318
+ },
+ "by_stratum_split": {
+  "django/dev": 12,
+  "django/test": 12,
+  "django/train": 36,
+  "express/dev": 12,
+  "express/test": 12,
+  "express/train": 36,
+  "fastapi/dev": 12,
+  "fastapi/test": 12,
+  "fastapi/train": 35,
+  "flask/dev": 12,
+  "flask/test": 12,
+  "flask/train": 35,
+  "gradio/dev": 12,
+  "gradio/test": 12,
+  "gradio/train": 35,
+  "next/dev": 12,
+  "next/test": 12,
+  "next/train": 35,
+  "static/dev": 12,
+  "static/test": 12,
+  "static/train": 36,
+  "streamlit/dev": 12,
+  "streamlit/test": 12,
+  "streamlit/train": 36,
+  "vite/dev": 12,
+  "vite/test": 12,
+  "vite/train": 34
+ },
+ "direct_command_by_stratum": {
+  "django": 20,
+  "express": 11,
+  "fastapi": 47,
+  "flask": 39,
+  "gradio": 35,
+  "next": 3,
+  "static": 9,
+  "streamlit": 37,
+  "vite": 1
+ },
+ "fields": {
+  "command": {
+   "conflict": 145,
+   "group": {
+    "direct": 202,
+    "leaky": 32,
+    "script": 112
+   },
+   "labeled": 346,
+   "source": {
+    "dockerfile": 84,
+    "package_json": 32,
+    "procfile": 9,
+    "readme": 220,
+    "readme_frontmatter": 1
+   }
+  },
+  "entrypoint": {
+   "conflict": 100,
+   "group": {
+    "direct": 195,
+    "leaky": 32,
+    "script": 112
+   },
+   "labeled": 339,
+   "source": {
+    "dockerfile": 84,
+    "package_json": 32,
+    "procfile": 9,
+    "readme": 213,
+    "readme_frontmatter": 1
+   }
+  },
+  "launch_type": {
+   "conflict": 1,
+   "group": {
+    "direct": 226,
+    "leaky": 18,
+    "script": 104
+   },
+   "labeled": 348,
+   "source": {
+    "dockerfile": 80,
+    "package_json": 18,
+    "pages": 28,
+    "procfile": 9,
+    "readme": 212,
+    "readme_frontmatter": 1
+   }
+  },
+  "launcher": {
+   "conflict": 82,
+   "group": {
+    "direct": 202,
+    "leaky": 32,
+    "script": 112
+   },
+   "labeled": 346,
+   "source": {
+    "dockerfile": 84,
+    "package_json": 32,
+    "procfile": 9,
+    "readme": 220,
+    "readme_frontmatter": 1
+   }
+  },
+  "port_handling": {
+   "conflict": 0,
+   "group": {
+    "direct": 124,
+    "leaky": 17,
+    "script": 77
+   },
+   "labeled": 218,
+   "source": {
+    "dockerfile": 63,
+    "package_json": 17,
+    "procfile": 8,
+    "readme": 129,
+    "readme_frontmatter": 1
+   }
+  },
+  "runtime_kind": {
+   "conflict": 30,
+   "group": {
+    "direct": 274,
+    "leaky": 30,
+    "script": 93
+   },
+   "labeled": 397,
+   "source": {
+    "dockerfile": 125,
+    "package_json": 30,
+    "pages": 27,
+    "procfile": 8,
+    "readme": 206,
+    "readme_frontmatter": 1
+   }
+  },
+  "runtime_version": {
+   "conflict": 7,
+   "group": {
+    "direct": 153,
+    "leaky": 19
+   },
+   "labeled": 172,
+   "source": {
+    "dockerfile": 114,
+    "package_json": 19,
+    "version_file": 39
+   }
+  }
+ },
+ "library": 46,
+ "missing_readme_targets": 48,
+ "multi_service": 50,
+ "repos": 534
+}

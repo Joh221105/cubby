@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -24,6 +25,13 @@ func TestMain(m *testing.M) {
 	case "parent": // starts a child, prints its PID, and keeps running
 		startChild()
 		time.Sleep(time.Hour)
+	case "launcher": // starts a child that shares its stderr, prints its PID, and exits at once
+		child := helper("child")
+		child.Stderr = os.Stderr
+		if err := child.Start(); err != nil {
+			panic(err)
+		}
+		fmt.Println(child.Process.Pid)
 	case "orphaner": // starts a child, prints its PID, and exits at once
 		startChild()
 	case "child":
@@ -64,6 +72,43 @@ func TestChildrenDieWithTheProgram(t *testing.T) {
 	assertGone(t, childPid, "the child it left behind")
 }
 
+// A launcher that starts the real app and exits leaves it running for as long
+// as it writes to the same output, and Stop still ends it.
+func TestALaunchersAppKeepsRunning(t *testing.T) {
+	t.Parallel()
+	cmd := helper("launcher")
+	cmd.Stderr = io.MultiWriter(io.Discard)
+	g, childPid := startTreeFrom(t, cmd)
+	select {
+	case <-g.Done():
+		t.Fatalf("the group ended with the launcher, err = %v", g.Err())
+	case <-time.After(outputDelay + 2*time.Second):
+	}
+	if !Alive(childPid) {
+		t.Error("the app the launcher started isn't running")
+	}
+	stopWithin(t, g, 2*DefaultGrace)
+	assertGone(t, childPid, "the app the launcher started")
+	if err := g.Err(); err != nil {
+		t.Errorf("Err() = %v, want the launcher's clean exit", err)
+	}
+}
+
+// stopWithin stops g, failing the test if that takes too long.
+func stopWithin(t *testing.T, g *Group, limit time.Duration) {
+	t.Helper()
+	stopped := make(chan error, 1)
+	go func() { stopped <- g.Stop() }()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(limit):
+		t.Fatalf("Stop didn't return within %s", limit)
+	}
+}
+
 func TestErrReportsTheExitStatus(t *testing.T) {
 	g, err := Start(helper("fail"))
 	if err != nil {
@@ -82,7 +127,11 @@ func TestErrReportsTheExitStatus(t *testing.T) {
 // the child's PID.
 func startTree(t *testing.T, role string) (*Group, int) {
 	t.Helper()
-	cmd := helper(role)
+	return startTreeFrom(t, helper(role))
+}
+
+func startTreeFrom(t *testing.T, cmd *exec.Cmd) (*Group, int) {
+	t.Helper()
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

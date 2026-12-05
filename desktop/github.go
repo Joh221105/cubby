@@ -44,8 +44,8 @@ type SignInCode struct {
 	ExpiresIn       int    `json:"expiresIn"` // seconds
 }
 
-// ServiceStartup connects the library to GitHub and starts checking for
-// updates. It runs after LibraryService's, which opens the library.
+// ServiceStartup connects the library, which main has opened, to GitHub and
+// starts checking for updates.
 //
 //nolint:unparam // the signature is Wails's service interface
 func (g *GitHubService) ServiceStartup(context.Context, application.ServiceOptions) error {

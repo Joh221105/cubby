@@ -1,0 +1,380 @@
+[
+ {
+  "at": "2026-11-30T18:35:01Z",
+  "query": "topic:streamlit stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "streamlit",
+  "total": 38164
+ },
+ {
+  "at": "2026-11-30T18:35:07Z",
+  "query": "topic:streamlit stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "streamlit",
+  "total": 2708
+ },
+ {
+  "at": "2026-11-30T18:35:14Z",
+  "query": "topic:streamlit stars:31..100000 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "streamlit",
+  "total": 337
+ },
+ {
+  "at": "2026-11-30T18:35:20Z",
+  "query": "streamlit app in:name,description stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "streamlit",
+  "total": 58512
+ },
+ {
+  "at": "2026-11-30T18:35:29Z",
+  "query": "streamlit app in:name,description stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "streamlit",
+  "total": 1270
+ },
+ {
+  "at": "2026-11-30T18:35:34Z",
+  "query": "streamlit app in:name,description stars:31..100000 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "streamlit",
+  "total": 142
+ },
+ {
+  "at": "2026-11-30T18:35:40Z",
+  "query": "topic:gradio stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "gradio",
+  "total": 2890
+ },
+ {
+  "at": "2026-11-30T18:35:48Z",
+  "query": "topic:gradio stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "gradio",
+  "total": 452
+ },
+ {
+  "at": "2026-11-30T18:35:53Z",
+  "query": "topic:gradio stars:31..100000 size:20..6000 archived:false",
+  "returned": 78,
+  "stratum": "gradio",
+  "total": 78
+ },
+ {
+  "at": "2026-11-30T18:36:00Z",
+  "query": "gradio app in:name,description stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "gradio",
+  "total": 1722
+ },
+ {
+  "at": "2026-11-30T18:36:09Z",
+  "query": "gradio app in:name,description stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "gradio",
+  "total": 109
+ },
+ {
+  "at": "2026-11-30T18:36:11Z",
+  "query": "gradio app in:name,description stars:31..100000 size:20..6000 archived:false",
+  "returned": 20,
+  "stratum": "gradio",
+  "total": 20
+ },
+ {
+  "at": "2026-11-30T18:36:19Z",
+  "query": "topic:flask stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "flask",
+  "total": 42239
+ },
+ {
+  "at": "2026-11-30T18:36:26Z",
+  "query": "topic:flask stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "flask",
+  "total": 5759
+ },
+ {
+  "at": "2026-11-30T18:36:33Z",
+  "query": "topic:flask stars:31..100000 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "flask",
+  "total": 942
+ },
+ {
+  "at": "2026-11-30T18:36:41Z",
+  "query": "flask web app in:name,description stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "flask",
+  "total": 19833
+ },
+ {
+  "at": "2026-11-30T18:36:48Z",
+  "query": "flask web app in:name,description stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "flask",
+  "total": 730
+ },
+ {
+  "at": "2026-11-30T18:36:52Z",
+  "query": "flask web app in:name,description stars:31..100000 size:20..6000 archived:false",
+  "returned": 62,
+  "stratum": "flask",
+  "total": 62
+ },
+ {
+  "at": "2026-11-30T18:36:59Z",
+  "query": "topic:fastapi stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "fastapi",
+  "total": 81494
+ },
+ {
+  "at": "2026-11-30T18:37:06Z",
+  "query": "topic:fastapi stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "fastapi",
+  "total": 6822
+ },
+ {
+  "at": "2026-11-30T18:37:13Z",
+  "query": "topic:fastapi stars:31..100000 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "fastapi",
+  "total": 1066
+ },
+ {
+  "at": "2026-11-30T18:37:19Z",
+  "query": "fastapi app in:name,description stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "fastapi",
+  "total": 19271
+ },
+ {
+  "at": "2026-11-30T18:37:27Z",
+  "query": "fastapi app in:name,description stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "fastapi",
+  "total": 588
+ },
+ {
+  "at": "2026-11-30T18:37:34Z",
+  "query": "fastapi app in:name,description stars:31..100000 size:20..6000 archived:false",
+  "returned": 76,
+  "stratum": "fastapi",
+  "total": 76
+ },
+ {
+  "at": "2026-11-30T18:37:39Z",
+  "query": "topic:django stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "django",
+  "total": 43774
+ },
+ {
+  "at": "2026-11-30T18:37:46Z",
+  "query": "topic:django stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "django",
+  "total": 7099
+ },
+ {
+  "at": "2026-11-30T18:37:53Z",
+  "query": "topic:django stars:31..100000 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "django",
+  "total": 1800
+ },
+ {
+  "at": "2026-11-30T18:38:00Z",
+  "query": "django app in:name,description stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "django",
+  "total": 69859
+ },
+ {
+  "at": "2026-11-30T18:38:07Z",
+  "query": "django app in:name,description stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "django",
+  "total": 3121
+ },
+ {
+  "at": "2026-11-30T18:38:12Z",
+  "query": "django app in:name,description stars:31..100000 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "django",
+  "total": 534
+ },
+ {
+  "at": "2026-11-30T18:38:18Z",
+  "query": "topic:vite stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "vite",
+  "total": 69672
+ },
+ {
+  "at": "2026-11-30T18:38:26Z",
+  "query": "topic:vite stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "vite",
+  "total": 5735
+ },
+ {
+  "at": "2026-11-30T18:38:32Z",
+  "query": "topic:vite stars:31..100000 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "vite",
+  "total": 1072
+ },
+ {
+  "at": "2026-11-30T18:38:39Z",
+  "query": "vite react app in:name,description stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "vite",
+  "total": 24153
+ },
+ {
+  "at": "2026-11-30T18:38:47Z",
+  "query": "vite react app in:name,description stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "vite",
+  "total": 516
+ },
+ {
+  "at": "2026-11-30T18:38:51Z",
+  "query": "vite react app in:name,description stars:31..100000 size:20..6000 archived:false",
+  "returned": 42,
+  "stratum": "vite",
+  "total": 42
+ },
+ {
+  "at": "2026-11-30T18:38:58Z",
+  "query": "topic:nextjs stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "next",
+  "total": 139349
+ },
+ {
+  "at": "2026-11-30T18:39:05Z",
+  "query": "topic:nextjs stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "next",
+  "total": 15577
+ },
+ {
+  "at": "2026-11-30T18:39:12Z",
+  "query": "topic:nextjs stars:31..100000 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "next",
+  "total": 2700
+ },
+ {
+  "at": "2026-11-30T18:39:19Z",
+  "query": "nextjs app in:name,description stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "next",
+  "total": 45068
+ },
+ {
+  "at": "2026-11-30T18:39:26Z",
+  "query": "nextjs app in:name,description stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "next",
+  "total": 1332
+ },
+ {
+  "at": "2026-11-30T18:39:32Z",
+  "query": "nextjs app in:name,description stars:31..100000 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "next",
+  "total": 239
+ },
+ {
+  "at": "2026-11-30T18:39:38Z",
+  "query": "topic:expressjs stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "express",
+  "total": 53678
+ },
+ {
+  "at": "2026-11-30T18:39:46Z",
+  "query": "topic:expressjs stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "express",
+  "total": 4826
+ },
+ {
+  "at": "2026-11-30T18:39:52Z",
+  "query": "topic:expressjs stars:31..100000 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "express",
+  "total": 533
+ },
+ {
+  "at": "2026-11-30T18:40:00Z",
+  "query": "express server app in:name,description stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "express",
+  "total": 6185
+ },
+ {
+  "at": "2026-11-30T18:40:07Z",
+  "query": "express server app in:name,description stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "express",
+  "total": 210
+ },
+ {
+  "at": "2026-11-30T18:40:09Z",
+  "query": "express server app in:name,description stars:31..100000 size:20..6000 archived:false",
+  "returned": 29,
+  "stratum": "express",
+  "total": 29
+ },
+ {
+  "at": "2026-11-30T18:40:19Z",
+  "query": "topic:html-css-javascript language:HTML stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "static",
+  "total": 10461
+ },
+ {
+  "at": "2026-11-30T18:40:26Z",
+  "query": "topic:html-css-javascript language:HTML stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "static",
+  "total": 832
+ },
+ {
+  "at": "2026-11-30T18:40:30Z",
+  "query": "topic:html-css-javascript language:HTML stars:31..100000 size:20..6000 archived:false",
+  "returned": 55,
+  "stratum": "static",
+  "total": 55
+ },
+ {
+  "at": "2026-11-30T18:40:37Z",
+  "query": "game language:HTML in:name,description stars:0..2 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "static",
+  "total": 218745
+ },
+ {
+  "at": "2026-11-30T18:40:45Z",
+  "query": "game language:HTML in:name,description stars:3..30 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "static",
+  "total": 2026
+ },
+ {
+  "at": "2026-11-30T18:40:50Z",
+  "query": "game language:HTML in:name,description stars:31..100000 size:20..6000 archived:false",
+  "returned": 100,
+  "stratum": "static",
+  "total": 290
+ }
+]

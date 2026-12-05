@@ -1,3 +1,4 @@
+import { ignoreHeldKeys } from "../dialog";
 import type { LibraryApp } from "../library/types";
 
 /** The main action for an app, which depends on its status. */
@@ -16,6 +17,7 @@ export function PlayButton({
       type="button"
       className={`play play--${kind} play--${size}`}
       disabled={disabled}
+      onKeyDown={ignoreHeldKeys}
       onClick={(event) => {
         event.stopPropagation(); // don't also open the app page from a card
         onPlay(app);
@@ -40,6 +42,9 @@ function actionFor(app: LibraryApp): { label: string; kind: string; disabled: bo
     case "stopping":
       return { label: "Stopping…", kind: "busy", disabled: true };
     case "setup-failed":
+      if (app.incoming?.status === "installing") {
+        return { label: "Installing…", kind: "busy", disabled: true }; // what Retry would do is under way
+      }
       return { label: "Retry setup", kind: "retry", disabled: false };
   }
 }

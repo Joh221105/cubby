@@ -7,6 +7,8 @@ import type {
   AddAppOutcome,
   AppSource,
   AppStatus,
+  Cleanup,
+  CleanupOutcome,
   Diagnostic,
   GitHubAccount,
   LastExit,
@@ -17,9 +19,11 @@ import type {
   AppVersion,
   ExportOutcome,
   OpenRequest,
+  ReclaimableKind,
   RuntimeKind,
   SignInCode,
   SourceKind,
+  Uninstalled,
 } from "./types";
 
 /** Everything the UI can ask of the library. */
@@ -29,7 +33,7 @@ export interface LibraryClient {
   addApp(): Promise<AddAppOutcome>;
   launch(id: string): Promise<void>;
   stop(id: string): Promise<void>;
-  /** Runs an app's setup again after it failed. */
+  /** Runs an app's setup again after it failed: its incoming version's, if it has one. */
   retrySetup(id: string): Promise<void>;
   /** Opens the app's latest launch log in the default viewer. */
   openLog(id: string): Promise<void>;
@@ -37,8 +41,19 @@ export interface LibraryClient {
   readme(id: string): Promise<string>;
   /** An app's installed versions, newest first. */
   versions(id: string): Promise<AppVersion[]>;
-  /** Switches an app to another installed version; it must not be running. */
+  /**
+   * Switches an app to another installed version; it must not be running or
+   * setting up. One whose setup failed is set up in the background first.
+   */
   useVersion(id: string, versionId: number): Promise<void>;
+  /** Gives up on an incoming version whose setup failed; the app may be running. */
+  dismissIncoming(id: string): Promise<void>;
+  /** Removes an app, and what it saved too if deleteData is set. */
+  uninstall(id: string, deleteData: boolean): Promise<Uninstalled>;
+  /** What no app needs. */
+  reclaimable(): Promise<Cleanup>;
+  /** Removes what the user was shown, by ID, if no app needs it still. */
+  freeUpSpace(previewed: string[]): Promise<CleanupOutcome>;
   /** Imports a folder app again from where it came from. */
   updateFromSource(id: string): Promise<AddAppOutcome>;
   setFavorite(id: string, favorite: boolean): Promise<void>;
@@ -79,10 +94,11 @@ export interface LibraryClient {
   /** Opens the folder holding a file. */
   showFile(path: string): Promise<void>;
 
-  /** Calls listener for each cubby:// link or .cubby file Cubby is asked to open. */
+  /**
+   * Calls listener for each cubby:// link or .cubby file Cubby is asked to
+   * open, including before the UI loaded. Each is passed on exactly once.
+   */
   onOpen(listener: (request: OpenRequest) => void): () => void;
-  /** What Cubby was asked to open before the UI loaded, if anything. */
-  takeOpenRequest(): Promise<OpenRequest | null>;
 }
 
 let client: Promise<LibraryClient> | undefined;
@@ -139,6 +155,16 @@ const desktopClient: LibraryClient = {
       setupStatus: v.setupStatus as AppVersion["setupStatus"],
     })),
   useVersion: (id, versionId) => LibraryService.UseVersion(id, versionId),
+  dismissIncoming: (id) => LibraryService.DismissIncoming(id),
+  uninstall: async (id, deleteData) => {
+    const { app, warning } = await LibraryService.Uninstall(id, deleteData);
+    return { name: app.name, bytes: app.bytes, dataDir: app.dataDir, warning };
+  },
+  reclaimable: async () => cleanupFromGo(await LibraryService.Reclaimable()),
+  freeUpSpace: async (previewed) => {
+    const { cleanup, error } = await LibraryService.FreeUpSpace(previewed);
+    return { removed: cleanupFromGo(cleanup.removed), skipped: cleanup.skipped ?? [], error };
+  },
   updateFromSource: async (id) => outcomeFromGo(await LibraryService.UpdateFromSource(id)),
   setFavorite: (id, favorite) => LibraryService.SetFavorite(id, favorite),
   addToCollection: (appId, name) => LibraryService.AddToCollection(appId, name),
@@ -175,14 +201,15 @@ const desktopClient: LibraryClient = {
   },
   showFile: (path) => LibraryService.ShowFile(path),
 
-  // The event says a request arrived; taking it makes sure it's handled once.
-  onOpen: (listener) =>
-    Events.On("library:open", () => {
-      void LibraryService.TakeOpenRequest().then((r) => r && listener(openFromGo(r)));
-    }),
-  takeOpenRequest: async () => {
-    const r = await LibraryService.TakeOpenRequest();
-    return r ? openFromGo(r) : null;
+  onOpen(listener) {
+    const takeAll = async () => {
+      for (let r = await LibraryService.TakeOpenRequest(); r; r = await LibraryService.TakeOpenRequest()) {
+        listener(openFromGo(r));
+      }
+    };
+    const unsubscribe = Events.On("library:open", () => void takeAll());
+    void takeAll();
+    return unsubscribe;
   },
 };
 
@@ -231,6 +258,20 @@ function appFromGo(app: goLibrary.App): LibraryApp {
     update: app.update ?? undefined,
     accessLost: app.accessLost,
     previous: app.previous ?? undefined,
+    incoming: app.incoming
+      ? {
+          id: app.incoming.id,
+          version: app.incoming.version,
+          status: (app.incoming.status as string) === "setup-failed" ? "setup-failed" : "installing",
+        }
+      : undefined,
+  };
+}
+
+function cleanupFromGo(cleanup: goLibrary.Cleanup): Cleanup {
+  return {
+    bytes: cleanup.bytes,
+    items: (cleanup.items ?? []).map((item) => ({ ...item, kind: item.kind as ReclaimableKind })),
   };
 }
 

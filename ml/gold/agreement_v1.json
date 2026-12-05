@@ -1,0 +1,62 @@
+{
+ "fields": {
+  "entrypoint": {
+   "agree": 30,
+   "agreement": 0.8824,
+   "both blank": 12,
+   "disagree": 4,
+   "judged": 34,
+   "label leaky": 3,
+   "label missing": 4,
+   "not an app": 1
+  },
+  "launch_type": {
+   "agree": 36,
+   "agreement": 1.0,
+   "both blank": 7,
+   "judged": 36,
+   "label leaky": 2,
+   "label missing": 8,
+   "not an app": 1
+  },
+  "launcher": {
+   "agree": 33,
+   "agreement": 0.9167,
+   "both blank": 6,
+   "disagree": 3,
+   "judged": 36,
+   "label leaky": 3,
+   "label missing": 8,
+   "not an app": 1
+  },
+  "port_handling": {
+   "agree": 22,
+   "agreement": 1.0,
+   "both blank": 14,
+   "judged": 22,
+   "label leaky": 2,
+   "label missing": 16
+  },
+  "runtime_kind": {
+   "agree": 40,
+   "agreement": 1.0,
+   "both blank": 6,
+   "judged": 40,
+   "label leaky": 2,
+   "label missing": 4,
+   "not an app": 2
+  },
+  "runtime_version": {
+   "agree": 15,
+   "agreement": 0.8824,
+   "both blank": 32,
+   "disagree": 2,
+   "judged": 17,
+   "label missing": 2,
+   "not an app": 3
+  }
+ },
+ "not_an_app": 8,
+ "reviewed": 54,
+ "status": "model-reviewed, not human-verified"
+}

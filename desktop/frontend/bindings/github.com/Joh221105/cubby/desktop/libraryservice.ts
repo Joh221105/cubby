@@ -69,11 +69,27 @@ export function Discard(reviewID: string): $CancellablePromise<void> {
 }
 
 /**
+ * DismissIncoming gives up on an update whose setup failed. The app stays on
+ * its current version, and the failed one stays in its versions list.
+ */
+export function DismissIncoming(appID: string): $CancellablePromise<void> {
+    return $Call.ByID(1976587282, appID);
+}
+
+/**
  * Export asks where to save, then writes the app's current version to a
  * .cubby file there.
  */
 export function Export(appID: string): $CancellablePromise<$models.ExportResult> {
     return $Call.ByID(2615382068, appID);
+}
+
+/**
+ * FreeUpSpace removes what the user was shown: the items Reclaimable listed
+ * with the given IDs, if they still can be.
+ */
+export function FreeUpSpace(previewed: string[] | null): $CancellablePromise<$models.CleanupResult> {
+    return $Call.ByID(1875187089, previewed);
 }
 
 /**
@@ -118,6 +134,13 @@ export function PrepareFile(path: string): $CancellablePromise<$models.ReviewRes
  */
 export function Readme(appID: string): $CancellablePromise<string> {
     return $Call.ByID(3461468604, appID);
+}
+
+/**
+ * Reclaimable lists what can be removed to free up space.
+ */
+export function Reclaimable(): $CancellablePromise<library$0.Cleanup> {
+    return $Call.ByID(1728362973);
 }
 
 /**
@@ -170,11 +193,20 @@ export function Stop(id: string): $CancellablePromise<void> {
 }
 
 /**
- * TakeOpenRequest returns the install Cubby was asked to show before the UI
- * was ready for it, once. Requests that arrive later come as events too.
+ * TakeOpenRequest returns the next install Cubby was asked to show, once, or
+ * nil if there are no more. The UI takes them when it's ready, and whenever
+ * an event says there's another.
  */
 export function TakeOpenRequest(): $CancellablePromise<$models.OpenRequest | null> {
     return $Call.ByID(291988718);
+}
+
+/**
+ * Uninstall removes an app, and its saved data too if deleteData is set. It
+ * returns an error if the app is still in the library.
+ */
+export function Uninstall(appID: string, deleteData: boolean): $CancellablePromise<$models.UninstallResult> {
+    return $Call.ByID(3701070568, appID, deleteData);
 }
 
 /**

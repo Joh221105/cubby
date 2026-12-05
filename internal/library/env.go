@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Joh221105/cubby/internal/manifest"
+	"github.com/Joh221105/cubby/internal/proc"
 	"github.com/Joh221105/cubby/internal/toolchain"
 )
 
@@ -47,10 +48,10 @@ func (lib *Library) toolchains(ctx context.Context, m *manifest.Manifest, log io
 }
 
 // environment is the environment for an app's setup and launch commands:
-// Cubby's own environment, the version's runtime environment and toolchains
-// first on PATH, Cubby's variables, and the app's [launch].env with those
-// variables filled in. It also returns the variables' values, for filling in
-// commands.
+// Cubby's own environment without its secrets, the version's runtime
+// environment and toolchains first on PATH, Cubby's variables, and the app's
+// [launch].env with those variables filled in. It also returns the variables'
+// values, for filling in commands.
 func (lib *Library) environment(m *manifest.Manifest, dir string, target manifest.Launch, tools []toolchain.Toolchain, port int) ([]string, map[string]string, error) {
 	appID := m.App.ID
 	dataDir := lib.layout.Data(appID)
@@ -70,7 +71,7 @@ func (lib *Library) environment(m *manifest.Manifest, dir string, target manifes
 	path = append(path, os.Getenv("PATH"))
 
 	// Later entries win, so the app's settings override Cubby's environment.
-	env := append(os.Environ(), lib.tools.Env()...)
+	env := append(proc.Environ(), lib.tools.Env()...)
 	env = append(env, "PATH="+strings.Join(path, string(os.PathListSeparator)))
 	env = append(env, runtimeVars...)
 	for _, name := range slices.Sorted(maps.Keys(values)) {
