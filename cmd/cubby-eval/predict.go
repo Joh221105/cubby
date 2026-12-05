@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/Joh221105/cubby/internal/manifest"
@@ -21,30 +22,35 @@ type prediction struct {
 	Canon        canon
 	HasCommand   bool // the command could be put in canonical form
 	TargetExists bool // and the file, or package script, it starts is in the repo
-	SchemaValid  bool // the manifest validates on its own, as "cubby init" checks it
-	GaveUp       bool // the draft is the "couldn't tell" placeholder
+	SchemaValid  bool // the manifest validates as written
+	Sound        bool // or it would once the settings it says are missing are added
+	GaveUp       bool // the draft leaves the launch for the author to fill in
+	// Unfinished is a draft that says what's missing. It isn't valid until
+	// that's added; anything else invalid is a bug.
+	Unfinished bool
+	NotOneApp  string
 }
 
-// predictBaseline runs the rule-based detector on dir. full is the complete
-// tree, used only to interpret the predicted command, never to make it.
-func predictBaseline(dir string, full *repoTree) prediction {
-	d := scaffold.Detect(dir, "eval")
+// predict runs the detector on dir with some of its rules. full is the
+// complete tree, used only to interpret the predicted command, never to make
+// it.
+func predict(dir string, full *repoTree, rules scaffold.Rules) prediction {
+	d := scaffold.DetectWith(dir, "eval", rules)
 	p := prediction{Fields: make(map[string]guess)}
 
-	_, diags := manifest.Parse(scaffold.Render(d), manifest.Options{})
-	p.SchemaValid = !diags.HasErrors()
-
-	noted := func(text string) bool {
-		for _, n := range d.Notes {
-			if strings.Contains(n, text) {
-				return true
-			}
-		}
-		return false
+	valid := func(d scaffold.Draft) bool {
+		_, diags := manifest.Parse(scaffold.Render(d), manifest.Options{})
+		return !diags.HasErrors()
 	}
-	unknown := noted("Couldn't tell what kind of app")
-	p.GaveUp = unknown
-	noCommand := unknown || noted("Couldn't find a web framework") || noted("No start script found")
+	p.SchemaValid = valid(d)
+	p.Sound = p.SchemaValid || (len(d.Missing) > 0 && valid(filledIn(d)))
+
+	p.Unfinished = len(d.Missing) > 0 && d.Run == ""
+	p.GaveUp = len(d.Missing) > 0
+	p.NotOneApp = d.NotOneApp
+	unknown := len(d.Missing) > 0 && (d.Kind == "" || d.Run != "")
+	noCommand := p.GaveUp || d.RunGuessed || d.NotOneApp != ""
+	portGuess := slices.ContainsFunc(d.Notes, func(n string) bool { return strings.Contains(n, "Guessed the server reads its port") })
 
 	put := func(field, value string, flagged bool) {
 		if value != "" {
@@ -53,7 +59,7 @@ func predictBaseline(dir string, full *repoTree) prediction {
 	}
 	put("runtime_kind", string(d.Kind), unknown)
 	if d.RuntimeVersion != "" {
-		put("runtime_version", string(d.Kind)+" "+d.RuntimeVersion, noted("Python version "+d.RuntimeVersion+" is a guess"))
+		put("runtime_version", string(d.Kind)+" "+d.RuntimeVersion, d.VersionGuessed)
 	}
 	put("launch_type", string(d.LaunchType), noCommand)
 
@@ -80,7 +86,22 @@ func predictBaseline(dir string, full *repoTree) prediction {
 				mode = "env:" + v.Name
 			}
 		}
-		put("port_handling", mode, noted("Guessed the server reads its port"))
+		put("port_handling", mode, portGuess)
 	}
 	return p
+}
+
+// filledIn is d with the settings it says are missing.
+func filledIn(d scaffold.Draft) scaffold.Draft {
+	for _, key := range d.Missing {
+		switch key {
+		case "runtime.kind":
+			d.Kind = manifest.RuntimeNative
+		case "launch.type":
+			d.LaunchType = manifest.LaunchCLI
+		case "launch.run":
+			d.Run = "app"
+		}
+	}
+	return d
 }

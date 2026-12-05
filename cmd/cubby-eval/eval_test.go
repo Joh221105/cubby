@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Joh221105/cubby/internal/scaffold"
 )
 
 type fakeRepo struct {
@@ -184,7 +186,7 @@ func TestRun(t *testing.T) {
 	var first string
 	for i, name := range []string{"a", "b"} {
 		out := filepath.Join(dir, name)
-		if err := run([]string{"-data", dir, "-cache", cache, "-split", "dev", "-errors", "-json", "-out", out}, os.Stdout); err != nil {
+		if err := run([]string{"-data", dir, "-cache", cache, "-split", "dev", "-rules", "none", "-errors", "-json", "-out", out}, os.Stdout); err != nil {
 			t.Fatal(err)
 		}
 		js, err := os.ReadFile(out + ".json")
@@ -209,12 +211,63 @@ func TestRun(t *testing.T) {
 		t.Errorf("errors = %+v", r.Errors)
 	}
 
-	if err := run([]string{"-data", dir, "-cache", cache, "-split", "test", "-errors"}, os.Stdout); err == nil {
-		t.Error("error analysis on the test split wasn't refused")
+	for _, mode := range []string{"-ablation", "-compare"} {
+		out := filepath.Join(dir, "rules")
+		if err := run([]string{"-data", dir, "-cache", cache, "-split", "dev", mode, "-out", out}, os.Stdout); err != nil {
+			t.Fatal(err)
+		}
+		text, err := os.ReadFile(out + ".md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(text), "## entry file\n\n| Rules | Rate | Against before | Against all rules |\n|---|---|---|---|\n| before (no new rules) | 0/1 | +0 −0, p=1 | +0 −1, p=1 |\n| all rules | 1/1 | +1 −0, p=1 |") {
+			t.Errorf("%s: unexpected report:\n%s", mode, text)
+		}
+	}
+
+	for _, flag := range []string{"-errors", "-ablation", "-cross", "-per-repo=x"} {
+		if err := run([]string{"-data", dir, "-cache", cache, "-split", "dev,test", flag}, os.Stdout); err == nil {
+			t.Errorf("%s on the test split wasn't refused", flag)
+		}
 	}
 	write(t, filepath.Join(e.dir(cache, "asis"), "home.py"), "changed\n")
 	if err := run([]string{"-data", dir, "-cache", cache, "-split", "dev"}, os.Stdout); err == nil {
 		t.Error("changed files weren't noticed")
+	}
+}
+
+func TestParseRules(t *testing.T) {
+	for in, want := range map[string]scaffold.Rules{
+		"all": scaffold.AllRules, "none": 0, "imports+gradio": scaffold.RuleImports | scaffold.RuleGradio,
+		"all-imports,django": scaffold.AllRules &^ (scaffold.RuleImports | scaffold.RuleDjango),
+	} {
+		if got, err := parseRules(in); err != nil || got != want {
+			t.Errorf("parseRules(%q) = %b, %v, want %b", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "nope", "all-nope"} {
+		if _, err := parseRules(in); err == nil {
+			t.Errorf("parseRules(%q) succeeded", in)
+		}
+	}
+	if scaffold.Rules(1)<<len(scaffold.RuleNames) != scaffold.AllRules+1 {
+		t.Error("RuleNames doesn't name every rule")
+	}
+}
+
+func TestPaired(t *testing.T) {
+	for p, want := range map[paired]float64{{0, 0}: 1, {1, 0}: 1, {5, 0}: 0.0625, {6, 0}: 0.03125, {3, 3}: 1, {8, 1}: 0.0390625} {
+		if got := p.pValue(); math.Abs(got-want) > 1e-9 {
+			t.Errorf("p-value of %v = %v, want %v", p, got, want)
+		}
+	}
+	var p paired
+	p.add(true, true)
+	p.add(false, true)
+	p.add(true, false)
+	p.add(false, true)
+	if p != (paired{2, 1}) {
+		t.Errorf("paired = %+v", p)
 	}
 }
 

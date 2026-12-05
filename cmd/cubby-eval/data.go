@@ -50,6 +50,8 @@ type example struct {
 	Split      string           `json:"split"`
 	TreeSHA256 string           `json:"tree_sha256"`
 	Labels     map[string]label `json:"labels"`
+	Library    bool             `json:"library"`
+	Multi      bool             `json:"multi_service"`
 }
 
 // loadExamples reads examples.jsonl, sorted by repo.
