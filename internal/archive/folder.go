@@ -90,10 +90,13 @@ func (f *Folder) File(name string, r io.Reader, perm fs.FileMode) (err error) {
 		return err
 	}
 	out, err := f.root.OpenFile(filepath.FromSlash(name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
-	if errors.Is(err, fs.ErrExist) {
-		return taken(name)
-	}
 	if err != nil {
+		// Something already there is a clash, however the OS words it: a
+		// folder in the way is ErrExist on macOS but "is a directory" on
+		// Windows.
+		if _, statErr := f.root.Lstat(filepath.FromSlash(name)); errors.Is(err, fs.ErrExist) || statErr == nil {
+			return taken(name)
+		}
 		return err
 	}
 	defer func() { err = errors.Join(err, out.Close()) }()

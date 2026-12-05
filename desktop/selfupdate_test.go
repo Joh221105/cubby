@@ -296,7 +296,7 @@ func TestBlockerFor(t *testing.T) {
 			t.Errorf("a read-only folder: %q", got)
 		}
 	}
-	if got := installTarget("/Applications/Cubby.app/Contents/MacOS/Cubby"); got != "/Applications/Cubby.app" {
+	if got := installTarget(filepath.FromSlash("/Applications/Cubby.app/Contents/MacOS/Cubby")); got != filepath.FromSlash("/Applications/Cubby.app") {
 		t.Errorf("installTarget = %q", got)
 	}
 }
