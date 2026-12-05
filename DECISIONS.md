@@ -57,6 +57,7 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 | D-047 | `.cubby` files: a zip with a hashed file list, built from a record kept at import | Proposed | 2026-11-07 |
 | D-048 | Links, opened files, and dropped files all become one "open" request for the review | Proposed | 2026-11-07 |
 | D-049 | App windows show the app's own icon in the Dock and taskbar | Accepted | 2026-11-07 |
+| D-050 | Keep the name "Cubby" for the public release | Accepted | 2026-12-04 |
 
 ## Template
 
@@ -565,3 +566,13 @@ Noteworthy architecture and product decisions for Cubby, with the reasons behind
 - **John's reasons:** He wants the taskbar to show the icon of the app that's open, not Cubby's.
 - **Drafted by Claude, confirm:** `oksvg` is pure Go and needs no system libraries, but it skips SVG text and rounded corners on rects, so a few icons look plainer on Windows than on macOS.
 - **Revisit if:** Icons with text matter on Windows; then render SVGs with the system's WebView2 instead.
+
+## D-050: Keep the name "Cubby" for the public release
+
+- **Status:** Accepted · 2026-12-04
+- **Context:** Before a public release, the name had to be settled. It runs through 199 files: `cubby.toml`, the `CUBBY_*` variables apps read, `cubby://` links, `.cubby` files, the CLI, and the Go module path. That makes renaming cheap only before people outside install it. No app launcher uses the name, and LogMeIn's CUBBY trademark (Reg. 4444291) was cancelled in 2020, per a third-party database. A daycare app, a self-storage SaaS, an inventory app, and an iOS productivity app use it now. The GitHub App name "Cubby" is reserved by the @cubby account, so the App is "Cubby Launcher".
+- **Options considered:** Keep Cubby; rename now to a name clear of other software with a free GitHub name; freeze the identifiers and leave only the display name open.
+- **Decision:** Keep "Cubby" everywhere, identifiers and display name alike.
+- **John's reasons:** Went with the recommendation to keep it.
+- **Drafted by Claude, confirm:** None of the other products is a launcher or developer tool, so confusion is unlikely, and a rename would cost a day and touch the manifest contract. This is a web search, not a legal clearance.
+- **Revisit if:** Cubby starts charging, or a launcher or developer tool named Cubby appears.

@@ -481,7 +481,7 @@ The biggest technical risk is Windows process handling; the biggest product risk
 - [ ] Should Cubby draft a manifest by inspecting a folder or repo (`package.json`, `requirements.txt`, an `.exe`) so repos without a `cubby.toml` can still be imported?
 - [ ] Is a linked "dev mode" (run from the source folder, no copy) worth adding later for apps under active development?
 - [ ] What sandboxing is realistic per platform before a public catalog: macOS sandbox profiles, containers, or only signed publishers?
-- [ ] Final product name, and whether "Cubby" collides with anything.
+- [x] Final product name, and whether "Cubby" collides with anything. Kept "Cubby" (D-050).
 
 ## Portfolio angle
 
